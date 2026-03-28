@@ -36,8 +36,12 @@ export default function App() {
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  const aiAudioQueueRef = useRef<AudioBuffer[]>([]);
-  const currentAiSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  // Pre-scheduled playback: nextPlayTime is the AudioContext timestamp where the next chunk starts
+  const nextPlayTimeRef = useRef<number>(0);
+  // All currently scheduled (not yet ended) AI source nodes — for instant barge-in kill
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  // True once backend signals turnComplete; we switch to "listening" when all sources finish
+  const turnCompleteReceivedRef = useRef(false);
   const isAiSpeakingRef = useRef(false);
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
@@ -50,57 +54,59 @@ export default function App() {
       masterGainRef.current.gain.cancelScheduledValues(0);
       masterGainRef.current.gain.setValueAtTime(0, 0);
     }
-    if (currentAiSourceRef.current) {
-      try { currentAiSourceRef.current.stop(); } catch {}
-      currentAiSourceRef.current = null;
-    }
-    aiAudioQueueRef.current = [];
+    // Stop every pre-scheduled source node immediately
+    activeSourcesRef.current.forEach((src) => {
+      try { src.stop(); } catch {}
+    });
+    activeSourcesRef.current.clear();
+    // Reset scheduler so the next AI response starts at currentTime, not in the future
+    nextPlayTimeRef.current = 0;
+    turnCompleteReceivedRef.current = false;
     isAiSpeakingRef.current = false;
-  }, []);
-
-  const playNextAiChunk = useCallback(() => {
-    if (!audioCtxRef.current || !masterGainRef.current || aiAudioQueueRef.current.length === 0) {
-      if (isAiSpeakingRef.current) {
-        isAiSpeakingRef.current = false;
-        if (isMicActiveRef.current) {
-          setSessionState("listening");
-          setStatusText("Listening...");
-        }
-      }
-      return;
-    }
-
-    // Restore gain before playing
-    masterGainRef.current.gain.setValueAtTime(1, 0);
-
-    const buffer = aiAudioQueueRef.current.shift()!;
-    const source = audioCtxRef.current.createBufferSource();
-    source.buffer = buffer;
-    source.connect(masterGainRef.current);
-    currentAiSourceRef.current = source;
-    source.onended = () => {
-      currentAiSourceRef.current = null;
-      playNextAiChunk();
-    };
-    source.start();
   }, []);
 
   const enqueueAiAudio = useCallback(
     (base64Data: string) => {
-      if (!audioCtxRef.current) return;
+      if (!audioCtxRef.current || !masterGainRef.current) return;
+
       const float32 = base64ToFloat32Array(base64Data);
-      const buffer = audioCtxRef.current.createBuffer(1, float32.length, 24000);
-      buffer.copyToChannel(float32, 0);
-      aiAudioQueueRef.current.push(buffer);
+      const audioBuffer = audioCtxRef.current.createBuffer(1, float32.length, 24000);
+      audioBuffer.copyToChannel(float32, 0);
+
+      // Restore gain (may have been zeroed by barge-in)
+      masterGainRef.current.gain.setValueAtTime(1, 0);
+
+      // Schedule this chunk to start exactly where the previous one ended — gapless
+      const startTime = Math.max(audioCtxRef.current.currentTime, nextPlayTimeRef.current);
+      nextPlayTimeRef.current = startTime + audioBuffer.duration;
+
+      const source = audioCtxRef.current.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(masterGainRef.current);
+      activeSourcesRef.current.add(source);
+
+      source.onended = () => {
+        activeSourcesRef.current.delete(source);
+        // If all chunks have finished AND backend already signalled turn done → switch state
+        if (activeSourcesRef.current.size === 0 && turnCompleteReceivedRef.current) {
+          turnCompleteReceivedRef.current = false;
+          isAiSpeakingRef.current = false;
+          if (isMicActiveRef.current) {
+            setSessionState("listening");
+            setStatusText("Listening...");
+          }
+        }
+      };
+
+      source.start(startTime);
 
       if (!isAiSpeakingRef.current) {
         isAiSpeakingRef.current = true;
         setSessionState("ai-speaking");
         setStatusText("AI is speaking...");
-        playNextAiChunk();
       }
     },
-    [playNextAiChunk]
+    []
   );
 
   const stopSession = useCallback((showError?: { message: string }) => {
@@ -143,12 +149,16 @@ export default function App() {
       } else if (type === "audio") {
         enqueueAiAudio(msg.data as string);
       } else if (type === "turnComplete") {
-        if (!isAiSpeakingRef.current || aiAudioQueueRef.current.length === 0) {
+        // If all audio already finished playing, switch immediately; otherwise let onended do it
+        if (activeSourcesRef.current.size === 0) {
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
             setSessionState("listening");
             setStatusText("Listening...");
           }
+        } else {
+          // Still playing — last chunk's onended will check this flag and switch state
+          turnCompleteReceivedRef.current = true;
         }
       } else if (type === "error") {
         stopSession({ message: `Error: ${msg.message as string}` });
