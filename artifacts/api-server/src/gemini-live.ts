@@ -206,11 +206,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             aiSpeaking = false;
             setInterrupted();
           }
-        } else if (msg.type === "turnComplete") {
-          // VAD silence detected on frontend — tell Gemini the user's turn is done
-          clearInterrupted("user turn complete");
-          const tcMsg = { clientContent: { turnComplete: true } };
-          sendToGemini(geminiWs, tcMsg, "vad-turn-complete");
         } else if (msg.type === "text") {
           clearInterrupted("new text turn");
           const textMsg = {

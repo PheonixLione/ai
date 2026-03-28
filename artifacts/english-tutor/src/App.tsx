@@ -3,8 +3,6 @@ import { useEffect, useRef, useState, useCallback } from "react";
 type SessionState = "idle" | "connecting" | "ready" | "listening" | "ai-speaking" | "error";
 
 const WS_PATH = "/ws/gemini-live";
-const SILENCE_THRESHOLD_MS = 600;
-const SPEECH_VOLUME_THRESHOLD = 0.08;
 
 function getWsUrl(): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -44,11 +42,6 @@ export default function App() {
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
-
-  // VAD state
-  const lastSpeechTimeRef = useRef<number>(0);
-  const userHasSpokenRef = useRef(false);
-  const vadTurnSentRef = useRef(false);
 
   // Immediately silence all AI audio — cuts via GainNode (zero-latency) then clears queue
   const stopAiAudio = useCallback(() => {
@@ -102,9 +95,6 @@ export default function App() {
 
       if (!isAiSpeakingRef.current) {
         isAiSpeakingRef.current = true;
-        // Reset VAD so the next user turn starts fresh
-        userHasSpokenRef.current = false;
-        vadTurnSentRef.current = false;
         setSessionState("ai-speaking");
         setStatusText("AI is speaking...");
         playNextAiChunk();
@@ -232,27 +222,6 @@ export default function App() {
         const avg = dataArray.reduce((sum, v) => sum + v, 0) / dataArray.length;
         const normalized = Math.min(1, avg / 80);
         setMicVolume(normalized);
-
-        const now = performance.now();
-
-        if (!isAiSpeakingRef.current) {
-          if (normalized > SPEECH_VOLUME_THRESHOLD) {
-            // User is speaking — update last-speech timestamp, mark as spoken
-            lastSpeechTimeRef.current = now;
-            userHasSpokenRef.current = true;
-            vadTurnSentRef.current = false;
-          } else if (
-            userHasSpokenRef.current &&
-            !vadTurnSentRef.current &&
-            now - lastSpeechTimeRef.current >= SILENCE_THRESHOLD_MS
-          ) {
-            // 600ms of silence after user spoke — signal turn complete to Gemini
-            vadTurnSentRef.current = true;
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-              wsRef.current.send(JSON.stringify({ type: "turnComplete" }));
-            }
-          }
-        }
 
         // Barge-in: user speaks loudly while AI is playing → instant local kill
         if (isAiSpeakingRef.current && normalized > 0.15) {
