@@ -21,7 +21,9 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 ```text
 artifacts-monorepo/
 ├── artifacts/              # Deployable applications
-│   └── api-server/         # Express API server
+│   ├── api-server/         # Express API server (also hosts /ws WebSocket relay)
+│   ├── english-tutor/      # AI English Tutor - React+Vite frontend
+│   └── mockup-sandbox/     # Design mockup sandbox
 ├── lib/                    # Shared libraries
 │   ├── api-spec/           # OpenAPI spec + Orval codegen config
 │   ├── api-client-react/   # Generated React Query hooks
@@ -34,6 +36,29 @@ artifacts-monorepo/
 ├── tsconfig.json           # Root TS project references
 └── package.json            # Root package with hoisted devDeps
 ```
+
+## AI English Tutor App
+
+The main app is a single-page voice tutor at `artifacts/english-tutor` (served at `/`).
+
+### Architecture
+- **Frontend** (`artifacts/english-tutor`): React + Vite + Tailwind. Single page with mic capture, Web Audio API playback, real-time visualizer.
+- **Backend** (`artifacts/api-server`): Express + ws. Relays audio between browser and Gemini Live API via WebSocket.
+
+### Audio Pipeline
+- Browser captures mic at 16kHz, 16-bit PCM little-endian
+- Sends binary PCM chunks over WebSocket to `/ws/gemini-live`
+- Backend relays to Gemini Live API (`models/gemini-2.0-flash-live-preview`)
+- Gemini returns 24kHz audio, backend forwards to browser as base64 JSON
+- Browser decodes and plays via Web Audio API
+
+### Key Design Decisions
+- **1008 Error Fix**: Setup message does NOT include `system_instruction`. Tutor instructions are sent as the first `clientContent` text message after `setupComplete` is received.
+- **Barge-in**: Frontend monitors mic volume via AnalyserNode. When user speaks (volume > threshold) while AI audio is playing, it stops AI audio immediately and sends `{ type: "interrupt" }` over WebSocket.
+- **WebSocket Routing**: `/ws` path is proxied to the API server (configured in artifact.toml).
+
+### Environment Variables
+- `GEMINI_API_KEY` (secret) — required for Gemini Live API access
 
 ## TypeScript & Composite Projects
 
@@ -54,43 +79,42 @@ Every package extends `tsconfig.base.json` which sets `composite: true`. The roo
 
 Express 5 API server. Routes live in `src/routes/` and use `@workspace/api-zod` for request and response validation and `@workspace/db` for persistence.
 
-- Entry: `src/index.ts` — reads `PORT`, starts Express
+- Entry: `src/index.ts` — reads `PORT`, creates http.Server, attaches Gemini Live WebSocket relay
 - App setup: `src/app.ts` — mounts CORS, JSON/urlencoded parsing, routes at `/api`
-- Routes: `src/routes/index.ts` mounts sub-routers; `src/routes/health.ts` exposes `GET /health` (full path: `/api/health`)
-- Depends on: `@workspace/db`, `@workspace/api-zod`
+- Routes: `src/routes/index.ts` mounts sub-routers; `src/routes/health.ts` exposes `GET /health`
+- Gemini relay: `src/gemini-live.ts` — WebSocket server at `/ws/gemini-live`
+- Depends on: `@workspace/db`, `@workspace/api-zod`, `ws`
 - `pnpm --filter @workspace/api-server run dev` — run the dev server
-- `pnpm --filter @workspace/api-server run build` — production esbuild bundle (`dist/index.cjs`)
-- Build bundles an allowlist of deps (express, cors, pg, drizzle-orm, zod, etc.) and externalizes the rest
+- `pnpm --filter @workspace/api-server run build` — production esbuild bundle
+
+### `artifacts/english-tutor` (`@workspace/english-tutor`)
+
+React + Vite + Tailwind single-page app for the AI English Tutor.
+
+- Entry: `src/App.tsx` — all app logic self-contained
+- Mic capture: AudioContext at 16kHz + ScriptProcessor → binary PCM → WebSocket
+- Playback: base64 PCM from WS → Float32Array → AudioBuffer → AudioBufferSource
+- Barge-in: AnalyserNode monitors volume, triggers interrupt when user speaks during AI playback
+- Visualizer: pulsing circle + expanding rings driven by mic volume / AI state
 
 ### `lib/db` (`@workspace/db`)
 
-Database layer using Drizzle ORM with PostgreSQL. Exports a Drizzle client instance and schema models.
-
-- `src/index.ts` — creates a `Pool` + Drizzle instance, exports schema
-- `src/schema/index.ts` — barrel re-export of all models
-- `src/schema/<modelname>.ts` — table definitions with `drizzle-zod` insert schemas (no models definitions exist right now)
-- `drizzle.config.ts` — Drizzle Kit config (requires `DATABASE_URL`, automatically provided by Replit)
-- Exports: `.` (pool, db, schema), `./schema` (schema only)
-
-Production migrations are handled by Replit when publishing. In development, we just use `pnpm --filter @workspace/db run push`, and we fallback to `pnpm --filter @workspace/db run push-force`.
+Database layer using Drizzle ORM with PostgreSQL.
 
 ### `lib/api-spec` (`@workspace/api-spec`)
 
-Owns the OpenAPI 3.1 spec (`openapi.yaml`) and the Orval config (`orval.config.ts`). Running codegen produces output into two sibling packages:
-
-1. `lib/api-client-react/src/generated/` — React Query hooks + fetch client
-2. `lib/api-zod/src/generated/` — Zod schemas
+Owns the OpenAPI 3.1 spec and Orval codegen config.
 
 Run codegen: `pnpm --filter @workspace/api-spec run codegen`
 
 ### `lib/api-zod` (`@workspace/api-zod`)
 
-Generated Zod schemas from the OpenAPI spec (e.g. `HealthCheckResponse`). Used by `api-server` for response validation.
+Generated Zod schemas from the OpenAPI spec.
 
 ### `lib/api-client-react` (`@workspace/api-client-react`)
 
-Generated React Query hooks and fetch client from the OpenAPI spec (e.g. `useHealthCheck`, `healthCheck`).
+Generated React Query hooks and fetch client from the OpenAPI spec.
 
 ### `scripts` (`@workspace/scripts`)
 
-Utility scripts package. Each script is a `.ts` file in `src/` with a corresponding npm script in `package.json`. Run scripts via `pnpm --filter @workspace/scripts run <script>`. Scripts can import any workspace package (e.g., `@workspace/db`) by adding it as a dependency in `scripts/package.json`.
+Utility scripts package.
