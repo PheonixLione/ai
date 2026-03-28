@@ -22,7 +22,12 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
     let geminiWs: NodeWS | null = null;
     let sessionReady = false;
+
+    // Whether AI is currently producing audio for this turn
     let aiSpeaking = false;
+    // Set to true on barge-in; cleared when a new user turn begins
+    // While true, all incoming Gemini audio chunks are dropped
+    let turnInterrupted = false;
 
     function connectToGemini() {
       geminiWs = new NodeWS(GEMINI_WS_URL, {
@@ -83,39 +88,41 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         if (serverContent) {
           const modelTurn = serverContent.modelTurn as Record<string, unknown> | undefined;
           if (modelTurn) {
-            const parts = modelTurn.parts as Array<Record<string, unknown>> | undefined;
-            if (parts) {
-              for (const part of parts) {
-                const inlineData = part.inlineData as Record<string, unknown> | undefined;
-                if (inlineData) {
-                  const mimeType = inlineData.mimeType as string;
-                  const audioData = inlineData.data as string;
-                  if (mimeType && audioData && clientWs.readyState === NodeWS.OPEN) {
-                    aiSpeaking = true;
-                    clientWs.send(
-                      JSON.stringify({
-                        type: "audio",
-                        mimeType,
-                        data: audioData,
-                      })
-                    );
+            // If this turn was interrupted, drop all audio chunks from Gemini
+            if (!turnInterrupted) {
+              const parts = modelTurn.parts as Array<Record<string, unknown>> | undefined;
+              if (parts) {
+                for (const part of parts) {
+                  const inlineData = part.inlineData as Record<string, unknown> | undefined;
+                  if (inlineData) {
+                    const mimeType = inlineData.mimeType as string;
+                    const audioData = inlineData.data as string;
+                    if (mimeType && audioData && clientWs.readyState === NodeWS.OPEN) {
+                      aiSpeaking = true;
+                      clientWs.send(
+                        JSON.stringify({
+                          type: "audio",
+                          mimeType,
+                          data: audioData,
+                        })
+                      );
+                    }
                   }
                 }
               }
+            } else {
+              logger.info("Dropping Gemini audio chunk — turn was interrupted");
             }
           }
 
           if (serverContent.turnComplete) {
             aiSpeaking = false;
+            // Clear interruption flag now that the turn is fully done
+            turnInterrupted = false;
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "turnComplete" }));
             }
           }
-        }
-
-        const toolCall = msg.toolCall as Record<string, unknown> | undefined;
-        if (toolCall && clientWs.readyState === NodeWS.OPEN) {
-          clientWs.send(JSON.stringify({ type: "toolCall", data: toolCall }));
         }
       });
 
@@ -141,6 +148,11 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       if (!geminiWs || geminiWs.readyState !== NodeWS.OPEN) return;
 
       if (isBinary) {
+        // User audio chunk — clear the interrupted flag so audio flows again
+        if (turnInterrupted) {
+          turnInterrupted = false;
+        }
+
         const base64Audio = data.toString("base64");
         const audioMsg = {
           realtimeInput: {
@@ -163,10 +175,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
         if (msg.type === "interrupt") {
           if (aiSpeaking) {
+            logger.info("Barge-in: marking turn as interrupted, dropping Gemini audio");
             aiSpeaking = false;
-            logger.info("Barge-in: user interrupted AI");
+            turnInterrupted = true;
           }
         } else if (msg.type === "text") {
+          // Clear interruption so audio can flow for this new explicit user turn
+          turnInterrupted = false;
           const textMsg = {
             clientContent: {
               turns: [{ role: "user", parts: [{ text: msg.text }] }],
