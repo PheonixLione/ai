@@ -69,13 +69,14 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       if (turnInterrupted) return;
 
       const base64Audio = raw.toString("base64");
-      // Schema: realtimeInput.audio (direct object, mediaChunks is deprecated)
       const audioMsg = {
         realtimeInput: {
-          audio: {
-            mimeType: "audio/pcm;rate=16000",
-            data: base64Audio,
-          },
+          audio: [
+            {
+              mimeType: "audio/pcm;rate=16000",
+              data: base64Audio,
+            },
+          ],
         },
       };
       sendToGemini(geminiWs, audioMsg, "audio-chunk");
@@ -89,10 +90,12 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       geminiWs.on("open", () => {
         logger.info("Gemini Live WebSocket opened");
 
-        // Schema: exactly as required by BidiGenerateContent
         const setupMsg = {
           setup: {
             model: "models/gemini-3.1-flash-live-preview",
+            systemInstruction: {
+              parts: [{ text: TUTOR_INSTRUCTIONS }],
+            },
             generationConfig: {
               responseModalities: ["AUDIO"],
             },
@@ -111,22 +114,9 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
         if (msg.setupComplete && !sessionReady) {
           sessionReady = true;
-          logger.info("setupComplete received — sending tutor instructions");
+          logger.info("setupComplete received — session ready");
 
-          // Schema: clientContent with text parts (no turnComplete per spec)
-          const instructionMsg = {
-            clientContent: {
-              turns: [
-                {
-                  role: "user",
-                  parts: [{ text: TUTOR_INSTRUCTIONS }],
-                },
-              ],
-            },
-          };
-          sendToGemini(geminiWs!, instructionMsg, "tutor-instructions");
-
-          // Flush any audio that arrived during setup
+          // Flush any audio that buffered during setup
           if (audioBuffer.length > 0) {
             logger.info({ chunks: audioBuffer.length }, "Flushing buffered audio");
             for (const chunk of audioBuffer) {
