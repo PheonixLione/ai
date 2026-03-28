@@ -66,7 +66,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
         const setupMsg = {
           setup: {
-            model: "models/gemini-2.0-flash-live-preview",
+            model: "gemini-3.1-flash-live-preview",
             generationConfig: {
               responseModalities: ["AUDIO"],
               speechConfig: {
