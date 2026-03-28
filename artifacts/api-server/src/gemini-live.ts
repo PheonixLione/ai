@@ -69,19 +69,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       if (turnInterrupted) return;
 
       const base64Audio = raw.toString("base64");
+      // Schema: realtimeInput.mediaChunks for raw streaming PCM audio
       const audioMsg = {
-        clientContent: {
-          turns: [
+        realtimeInput: {
+          mediaChunks: [
             {
-              role: "user",
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: "audio/pcm;rate=16000",
-                    data: base64Audio,
-                  },
-                },
-              ],
+              mimeType: "audio/pcm;rate=16000",
+              data: base64Audio,
             },
           ],
         },
@@ -97,16 +91,12 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       geminiWs.on("open", () => {
         logger.info("Gemini Live WebSocket opened");
 
+        // Schema: exactly as required by BidiGenerateContent
         const setupMsg = {
           setup: {
             model: "models/gemini-3.1-flash-live-preview",
             generationConfig: {
               responseModalities: ["AUDIO"],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: "Puck" },
-                },
-              },
             },
           },
         };
@@ -125,6 +115,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           sessionReady = true;
           logger.info("setupComplete received — sending tutor instructions");
 
+          // Schema: clientContent with text parts (no turnComplete per spec)
           const instructionMsg = {
             clientContent: {
               turns: [
@@ -133,7 +124,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                   parts: [{ text: TUTOR_INSTRUCTIONS }],
                 },
               ],
-              turnComplete: true,
             },
           };
           sendToGemini(geminiWs!, instructionMsg, "tutor-instructions");
