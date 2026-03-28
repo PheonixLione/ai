@@ -71,12 +71,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       const base64Audio = raw.toString("base64");
       const audioMsg = {
         realtimeInput: {
-          audio: [
-            {
-              mimeType: "audio/pcm;rate=16000",
-              data: base64Audio,
-            },
-          ],
+          audio: {
+            mimeType: "audio/pcm;rate=16000",
+            data: base64Audio,
+          },
         },
       };
       sendToGemini(geminiWs, audioMsg, "audio-chunk");
