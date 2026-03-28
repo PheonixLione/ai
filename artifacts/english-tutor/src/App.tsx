@@ -29,6 +29,7 @@ export default function App() {
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
   const [micVolume, setMicVolume] = useState(0);
 
+  // Refs for all mutable resources (avoids stale closures in callbacks)
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -40,7 +41,8 @@ export default function App() {
   const isAiSpeakingRef = useRef(false);
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
-  const volumeCheckRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Tracks whether the session is active — used in onclose to avoid stale closure
+  const sessionActiveRef = useRef(false);
 
   const stopAiAudio = useCallback(() => {
     if (currentAiSourceRef.current) {
@@ -96,17 +98,15 @@ export default function App() {
     [playNextAiChunk]
   );
 
-  const stopSession = useCallback(() => {
-    stopAiAudio();
+  const stopSession = useCallback((showError?: { message: string }) => {
+    sessionActiveRef.current = false;
     isMicActiveRef.current = false;
 
-    if (volumeCheckRef.current) {
-      clearInterval(volumeCheckRef.current);
-      volumeCheckRef.current = null;
-    }
+    stopAiAudio();
 
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = 0;
     }
 
     if (processorRef.current) {
@@ -116,6 +116,10 @@ export default function App() {
     if (sourceNodeRef.current) {
       sourceNodeRef.current.disconnect();
       sourceNodeRef.current = null;
+    }
+    if (analyserRef.current) {
+      analyserRef.current.disconnect();
+      analyserRef.current = null;
     }
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -131,8 +135,14 @@ export default function App() {
     }
 
     setMicVolume(0);
-    setSessionState("idle");
-    setStatusText("Press 'Start Training' to begin");
+
+    if (showError) {
+      setSessionState("error");
+      setStatusText(showError.message);
+    } else {
+      setSessionState("idle");
+      setStatusText("Press 'Start Training' to begin");
+    }
   }, [stopAiAudio]);
 
   const handleMessage = useCallback(
@@ -160,9 +170,7 @@ export default function App() {
           }
         }
       } else if (type === "error") {
-        setSessionState("error");
-        setStatusText(`Error: ${msg.message as string}`);
-        stopSession();
+        stopSession({ message: `Error: ${msg.message as string}` });
       }
     },
     [enqueueAiAudio, stopSession]
@@ -211,16 +219,13 @@ export default function App() {
       ws.onmessage = handleMessage;
 
       ws.onerror = () => {
-        setSessionState("error");
-        setStatusText("Connection error — please try again");
-        stopSession();
+        stopSession({ message: "Connection error — please try again" });
       };
 
       ws.onclose = (e) => {
-        if (e.code !== 1000 && sessionState !== "idle") {
-          setSessionState("error");
-          setStatusText(`Disconnected (${e.code}) — please try again`);
-          stopSession();
+        // Use sessionActiveRef (always current) instead of captured sessionState
+        if (e.code !== 1000 && sessionActiveRef.current) {
+          stopSession({ message: `Disconnected (${e.code}) — please try again` });
         }
       };
 
@@ -255,31 +260,28 @@ export default function App() {
         animFrameRef.current = requestAnimationFrame(updateVolume);
       };
 
+      sessionActiveRef.current = true;
       isMicActiveRef.current = true;
       animFrameRef.current = requestAnimationFrame(updateVolume);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Unknown error";
-      setSessionState("error");
-      setStatusText(`Failed to start: ${message}`);
-      stopSession();
+      stopSession({ message: `Failed to start: ${message}` });
     }
-  }, [handleMessage, stopAiAudio, stopSession, sessionState]);
+  }, [handleMessage, stopAiAudio, stopSession]);
 
   useEffect(() => {
     return () => {
       stopSession();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const isActive = sessionState !== "idle" && sessionState !== "error";
-
   const pulseScale = isActive
     ? sessionState === "ai-speaking"
       ? 1.15
       : 1 + micVolume * 0.35
     : 1;
-
-  const ringCount = 3;
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden">
@@ -290,17 +292,13 @@ export default function App() {
 
       <div className="relative z-10 flex flex-col items-center gap-10 px-6 text-center max-w-md">
         <div className="space-y-2">
-          <h1 className="text-4xl font-bold text-white tracking-tight">
-            AI English Tutor
-          </h1>
-          <p className="text-indigo-300 text-sm">
-            Real-time voice conversation powered by Gemini
-          </p>
+          <h1 className="text-4xl font-bold text-white tracking-tight">AI English Tutor</h1>
+          <p className="text-indigo-300 text-sm">Real-time voice conversation powered by Gemini</p>
         </div>
 
         <div className="relative flex items-center justify-center w-52 h-52">
           {isActive &&
-            Array.from({ length: ringCount }).map((_, i) => (
+            [0, 1, 2].map((i) => (
               <div
                 key={i}
                 className="absolute rounded-full border border-indigo-400/30"
@@ -309,7 +307,7 @@ export default function App() {
                   height: `${130 + i * 30}px`,
                   animation: `ping ${1.2 + i * 0.4}s cubic-bezier(0, 0, 0.2, 1) infinite`,
                   animationDelay: `${i * 0.2}s`,
-                  opacity: isActive ? 0.4 - i * 0.1 : 0,
+                  opacity: 0.4 - i * 0.1,
                 }}
               />
             ))}
@@ -356,7 +354,7 @@ export default function App() {
                       key={i}
                       className="w-1.5 bg-white rounded-full"
                       style={{
-                        animation: `wave 1s ease-in-out infinite`,
+                        animation: "wave 1s ease-in-out infinite",
                         animationDelay: `${i * 0.1}s`,
                         height: "100%",
                       }}
@@ -378,14 +376,15 @@ export default function App() {
             {statusText}
           </p>
           {isActive && (
-            <div className="flex gap-1 items-center justify-center">
+            <div className="flex gap-1 items-center justify-center h-6">
               {Array.from({ length: 20 }).map((_, i) => (
                 <div
                   key={i}
-                  className="w-0.5 rounded-full bg-indigo-400 transition-all duration-75"
+                  className="w-0.5 rounded-full bg-indigo-400"
                   style={{
-                    height: `${4 + Math.random() * micVolume * 20}px`,
+                    height: `${4 + micVolume * 20}px`,
                     opacity: 0.4 + micVolume * 0.6,
+                    transition: "height 0.08s ease-out, opacity 0.08s ease-out",
                   }}
                 />
               ))}
@@ -403,7 +402,7 @@ export default function App() {
             </button>
           ) : (
             <button
-              onClick={stopSession}
+              onClick={() => stopSession()}
               className="px-8 py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900"
             >
               End Session
@@ -412,14 +411,13 @@ export default function App() {
         </div>
 
         {sessionState === "listening" && (
-          <p className="text-xs text-indigo-400/70">
-            Speak naturally — just interrupt to barge in
-          </p>
+          <p className="text-xs text-indigo-400/70">Speak naturally — just interrupt to barge in</p>
         )}
         {sessionState === "ai-speaking" && (
-          <p className="text-xs text-violet-400/70">
-            Speak to interrupt the AI instantly
-          </p>
+          <p className="text-xs text-violet-400/70">Speak to interrupt the AI instantly</p>
+        )}
+        {sessionState === "error" && (
+          <p className="text-xs text-red-400/70">{statusText}</p>
         )}
       </div>
 

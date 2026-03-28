@@ -148,11 +148,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       if (!geminiWs || geminiWs.readyState !== NodeWS.OPEN) return;
 
       if (isBinary) {
-        // User audio chunk — clear the interrupted flag so audio flows again
-        if (turnInterrupted) {
-          turnInterrupted = false;
-        }
-
+        // User audio chunk — forward to Gemini.
+        // Note: we do NOT clear turnInterrupted here — that only happens on
+        // turnComplete or an explicit new text turn, so that in-flight Gemini
+        // audio from the interrupted turn cannot leak through.
         const base64Audio = data.toString("base64");
         const audioMsg = {
           realtimeInput: {
