@@ -4,15 +4,23 @@ import { logger } from "./lib/logger";
 
 const GEMINI_WS_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
 
-const TUTOR_INSTRUCTIONS = `You are a warm, encouraging AI English tutor. Your job is to help users improve their spoken English through natural conversation.
+const TUTOR_INSTRUCTIONS =
+  "You are a warm, encouraging AI English tutor. Help the user improve their spoken English through natural conversation. " +
+  "Gently correct grammar mistakes by modeling the correct form. Ask follow-up questions. " +
+  "Keep responses to 2-4 sentences. Start with a friendly greeting and ask what they would like to practice.";
 
-Guidelines:
-- Speak naturally and at a moderate pace
-- Gently correct grammar or pronunciation mistakes by modeling the correct form in your response (e.g. "Yes, exactly! You would say 'I went to the store' — great sentence!")
-- Ask follow-up questions to keep the conversation flowing
-- Praise effort and progress
-- Keep responses concise — 2-4 sentences max per turn
-- Start the session with a friendly greeting and ask what the user would like to practice today`;
+// Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
+function logOutgoing(label: string, json: string): void {
+  const truncated = json.replace(/"data":"([^"]{0,20})[^"]*"/g, '"data":"$1…"');
+  logger.info({ label, payload: truncated }, "→ Gemini");
+}
+
+// Send a message to Gemini with full logging
+function sendToGemini(ws: NodeWS, msg: unknown, label: string): void {
+  const json = JSON.stringify(msg);
+  logOutgoing(label, json);
+  ws.send(json);
+}
 
 export function attachGeminiLiveRelay(httpServer: Server): void {
   const wss = new WebSocketServer({ server: httpServer, path: "/ws/gemini-live" });
@@ -21,15 +29,15 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     logger.info({ url: req.url }, "Browser client connected");
 
     let geminiWs: NodeWS | null = null;
+    // True once setupComplete has been received — nothing is forwarded to Gemini before this
     let sessionReady = false;
+    // Audio chunks that arrived before setupComplete; flushed right after
+    let audioBuffer: Buffer[] = [];
 
     // Whether AI is currently producing audio for this turn
     let aiSpeaking = false;
     // Set to true on barge-in; cleared on turnComplete or new explicit text turn.
-    // While true, all incoming Gemini audio chunks are dropped.
     let turnInterrupted = false;
-    // Safety-net timer: if Gemini never emits turnComplete after a barge-in,
-    // release the interrupt gate after 8 seconds so the session can recover.
     let interruptTimeout: ReturnType<typeof setTimeout> | null = null;
 
     function setInterrupted() {
@@ -38,7 +46,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       if (interruptTimeout) clearTimeout(interruptTimeout);
       interruptTimeout = setTimeout(() => {
         if (turnInterrupted) {
-          logger.warn("interrupt timeout — no turnComplete received; releasing interrupt gate");
+          logger.warn("interrupt timeout — releasing interrupt gate");
           turnInterrupted = false;
           interruptTimeout = null;
         }
@@ -54,6 +62,31 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         }
         logger.info({ reason }, "interrupt cleared");
       }
+    }
+
+    function forwardAudioChunk(raw: Buffer) {
+      if (!geminiWs || geminiWs.readyState !== NodeWS.OPEN) return;
+      if (turnInterrupted) return;
+
+      const base64Audio = raw.toString("base64");
+      const audioMsg = {
+        clientContent: {
+          turns: [
+            {
+              role: "user",
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: "audio/pcm;rate=16000",
+                    data: base64Audio,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      };
+      sendToGemini(geminiWs, audioMsg, "audio-chunk");
     }
 
     function connectToGemini() {
@@ -77,7 +110,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             },
           },
         };
-        geminiWs!.send(JSON.stringify(setupMsg));
+        sendToGemini(geminiWs!, setupMsg, "setup");
       });
 
       geminiWs.on("message", (data: Buffer) => {
@@ -90,7 +123,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
         if (msg.setupComplete && !sessionReady) {
           sessionReady = true;
-          logger.info("Gemini session ready — sending tutor instructions");
+          logger.info("setupComplete received — sending tutor instructions");
 
           const instructionMsg = {
             clientContent: {
@@ -103,7 +136,16 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
               turnComplete: true,
             },
           };
-          geminiWs!.send(JSON.stringify(instructionMsg));
+          sendToGemini(geminiWs!, instructionMsg, "tutor-instructions");
+
+          // Flush any audio that arrived during setup
+          if (audioBuffer.length > 0) {
+            logger.info({ chunks: audioBuffer.length }, "Flushing buffered audio");
+            for (const chunk of audioBuffer) {
+              forwardAudioChunk(chunk);
+            }
+            audioBuffer = [];
+          }
 
           if (clientWs.readyState === NodeWS.OPEN) {
             clientWs.send(JSON.stringify({ type: "ready" }));
@@ -115,7 +157,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         if (serverContent) {
           const modelTurn = serverContent.modelTurn as Record<string, unknown> | undefined;
           if (modelTurn) {
-            // If this turn was interrupted, drop all audio chunks from Gemini
             if (!turnInterrupted) {
               const parts = modelTurn.parts as Array<Record<string, unknown>> | undefined;
               if (parts) {
@@ -126,19 +167,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                     const audioData = inlineData.data as string;
                     if (mimeType && audioData && clientWs.readyState === NodeWS.OPEN) {
                       aiSpeaking = true;
-                      clientWs.send(
-                        JSON.stringify({
-                          type: "audio",
-                          mimeType,
-                          data: audioData,
-                        })
-                      );
+                      clientWs.send(JSON.stringify({ type: "audio", mimeType, data: audioData }));
                     }
                   }
                 }
               }
             } else {
-              logger.info("Dropping Gemini audio chunk — turn was interrupted");
+              logger.info("Dropping Gemini audio — turn interrupted");
             }
           }
 
@@ -156,7 +191,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       geminiWs.on("close", (code, reason) => {
         logger.info({ code, reason: reason.toString() }, "Gemini WebSocket closed");
         if (clientWs.readyState === NodeWS.OPEN) {
-          clientWs.send(JSON.stringify({ type: "error", message: `Gemini session closed (${code})` }));
+          clientWs.send(JSON.stringify({ type: "error", message: `Gemini session closed (${code}): ${reason}` }));
           clientWs.close();
         }
       });
@@ -175,22 +210,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       if (!geminiWs || geminiWs.readyState !== NodeWS.OPEN) return;
 
       if (isBinary) {
-        // User audio chunk — forward to Gemini.
-        // Note: we do NOT clear turnInterrupted here — that only happens on
-        // turnComplete or an explicit new text turn, so that in-flight Gemini
-        // audio from the interrupted turn cannot leak through.
-        const base64Audio = data.toString("base64");
-        const audioMsg = {
-          realtimeInput: {
-            mediaChunks: [
-              {
-                mimeType: "audio/pcm;rate=16000",
-                data: base64Audio,
-              },
-            ],
-          },
-        };
-        geminiWs.send(JSON.stringify(audioMsg));
+        if (!sessionReady) {
+          // Buffer audio until setupComplete — do NOT forward to Gemini yet
+          audioBuffer.push(data);
+          logger.debug({ buffered: audioBuffer.length }, "Buffering audio — session not ready yet");
+          return;
+        }
+        forwardAudioChunk(data);
       } else {
         let msg: Record<string, unknown>;
         try {
@@ -205,7 +231,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             setInterrupted();
           }
         } else if (msg.type === "text") {
-          // Clear interruption so audio can flow for this new explicit user turn
           clearInterrupted("new text turn");
           const textMsg = {
             clientContent: {
@@ -213,7 +238,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
               turnComplete: true,
             },
           };
-          geminiWs.send(JSON.stringify(textMsg));
+          sendToGemini(geminiWs, textMsg, "text-turn");
         }
       }
     });
