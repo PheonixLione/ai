@@ -69,15 +69,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       if (turnInterrupted) return;
 
       const base64Audio = raw.toString("base64");
-      // Schema: realtimeInput.mediaChunks for raw streaming PCM audio
+      // Schema: realtimeInput.audio (direct object, mediaChunks is deprecated)
       const audioMsg = {
         realtimeInput: {
-          mediaChunks: [
-            {
-              mimeType: "audio/pcm;rate=16000",
-              data: base64Audio,
-            },
-          ],
+          audio: {
+            mimeType: "audio/pcm;rate=16000",
+            data: base64Audio,
+          },
         },
       };
       sendToGemini(geminiWs, audioMsg, "audio-chunk");
