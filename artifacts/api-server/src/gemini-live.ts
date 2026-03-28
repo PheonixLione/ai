@@ -25,9 +25,36 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
     // Whether AI is currently producing audio for this turn
     let aiSpeaking = false;
-    // Set to true on barge-in; cleared when a new user turn begins
-    // While true, all incoming Gemini audio chunks are dropped
+    // Set to true on barge-in; cleared on turnComplete or new explicit text turn.
+    // While true, all incoming Gemini audio chunks are dropped.
     let turnInterrupted = false;
+    // Safety-net timer: if Gemini never emits turnComplete after a barge-in,
+    // release the interrupt gate after 8 seconds so the session can recover.
+    let interruptTimeout: ReturnType<typeof setTimeout> | null = null;
+
+    function setInterrupted() {
+      turnInterrupted = true;
+      logger.info("interrupt set — dropping Gemini audio");
+      if (interruptTimeout) clearTimeout(interruptTimeout);
+      interruptTimeout = setTimeout(() => {
+        if (turnInterrupted) {
+          logger.warn("interrupt timeout — no turnComplete received; releasing interrupt gate");
+          turnInterrupted = false;
+          interruptTimeout = null;
+        }
+      }, 8000);
+    }
+
+    function clearInterrupted(reason: string) {
+      if (turnInterrupted || interruptTimeout) {
+        turnInterrupted = false;
+        if (interruptTimeout) {
+          clearTimeout(interruptTimeout);
+          interruptTimeout = null;
+        }
+        logger.info({ reason }, "interrupt cleared");
+      }
+    }
 
     function connectToGemini() {
       geminiWs = new NodeWS(GEMINI_WS_URL, {
@@ -117,8 +144,8 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
           if (serverContent.turnComplete) {
             aiSpeaking = false;
-            // Clear interruption flag now that the turn is fully done
-            turnInterrupted = false;
+            logger.info("turnComplete received from Gemini");
+            clearInterrupted("turnComplete");
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "turnComplete" }));
             }
@@ -174,13 +201,12 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
         if (msg.type === "interrupt") {
           if (aiSpeaking) {
-            logger.info("Barge-in: marking turn as interrupted, dropping Gemini audio");
             aiSpeaking = false;
-            turnInterrupted = true;
+            setInterrupted();
           }
         } else if (msg.type === "text") {
           // Clear interruption so audio can flow for this new explicit user turn
-          turnInterrupted = false;
+          clearInterrupted("new text turn");
           const textMsg = {
             clientContent: {
               turns: [{ role: "user", parts: [{ text: msg.text }] }],
@@ -194,6 +220,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
     clientWs.on("close", (code) => {
       logger.info({ code }, "Browser client disconnected");
+      if (interruptTimeout) {
+        clearTimeout(interruptTimeout);
+        interruptTimeout = null;
+      }
       if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
         geminiWs.close();
       }
