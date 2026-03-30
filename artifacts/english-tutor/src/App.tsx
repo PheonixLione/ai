@@ -253,6 +253,8 @@ export default function App() {
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
+  const connTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noiseGateSilenceStartRef = useRef<number>(0);
 
   const handleAuth = useCallback((newToken: string, username: string) => {
     setToken(newToken);
@@ -295,7 +297,7 @@ export default function App() {
 
       masterGainRef.current.gain.setValueAtTime(1, 0);
 
-      const startTime = Math.max(audioCtxRef.current.currentTime, nextPlayTimeRef.current);
+      const startTime = Math.max(audioCtxRef.current.currentTime + 0.05, nextPlayTimeRef.current);
       nextPlayTimeRef.current = startTime + audioBuffer.duration;
 
       const source = audioCtxRef.current.createBufferSource();
@@ -330,6 +332,11 @@ export default function App() {
     sessionActiveRef.current = false;
     isMicActiveRef.current = false;
 
+    if (connTimeoutRef.current) {
+      clearTimeout(connTimeoutRef.current);
+      connTimeoutRef.current = null;
+    }
+
     stopAiAudio();
 
     if (animFrameRef.current) {
@@ -362,6 +369,10 @@ export default function App() {
 
       const type = msg.type as string;
       if (type === "ready") {
+        if (connTimeoutRef.current) {
+          clearTimeout(connTimeoutRef.current);
+          connTimeoutRef.current = null;
+        }
         setSessionState("listening");
         setStatusText("Listening...");
       } else if (type === "audio") {
@@ -406,6 +417,7 @@ export default function App() {
       mediaStreamRef.current = stream;
 
       const audioCtx = new AudioContext({ sampleRate: 16000 });
+      await audioCtx.resume();
       audioCtxRef.current = audioCtx;
 
       const masterGain = audioCtx.createGain();
@@ -430,6 +442,13 @@ export default function App() {
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
+      // Fix 3: 7-second timeout — if Gemini hasn't confirmed setup, bail out
+      connTimeoutRef.current = setTimeout(() => {
+        if (wsRef.current && wsRef.current.readyState !== WebSocket.OPEN) return;
+        wsRef.current?.close();
+        stopSession({ message: "Connection timed out. Please try again." });
+      }, 7000);
+
       ws.onopen = () => setStatusText("Setting up AI session...");
       ws.onmessage = handleMessage;
       ws.onerror = () => stopSession({ message: "Connection error — please try again" });
@@ -444,10 +463,31 @@ export default function App() {
         }
       };
 
+      // Fix 1: Noise gate — only stream audio above 5% volume,
+      //         hold streaming for 400ms after volume drops to allow natural pauses
+      noiseGateSilenceStartRef.current = 0;
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
         const input = e.inputBuffer.getChannelData(0);
+
+        // Calculate RMS to decide gate state
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        const rms = Math.sqrt(sumSq / input.length);
+
+        const now = performance.now();
+        if (rms > 0.05) {
+          noiseGateSilenceStartRef.current = 0; // voice detected — reset silence clock
+        } else {
+          if (noiseGateSilenceStartRef.current === 0) {
+            noiseGateSilenceStartRef.current = now; // start silence clock
+          }
+          if (now - noiseGateSilenceStartRef.current > 400) {
+            return; // silent for >400ms — drop this chunk
+          }
+        }
+
         const int16 = new Int16Array(input.length);
         for (let i = 0; i < input.length; i++) {
           int16[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32767)));
