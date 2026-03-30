@@ -69,21 +69,20 @@ function downsampleBuffer(buffer: Float32Array, inputSampleRate: number, outputS
   return result;
 }
 
-function base64ToFloat32Array(base64: string): Float32Array {
-  // Step 1: decode base64 → binary bytes
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+function decodeGeminiAudio(base64Str: string): Float32Array {
+  const binaryStr = atob(base64Str);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
   }
-  // Step 2: read bytes as little-endian 16-bit PCM integers
-  const int16 = new Int16Array(bytes.buffer);
-  // Step 3: normalize to float32 in [-1.0, 1.0]
-  const float32 = new Float32Array(int16.length);
-  for (let i = 0; i < int16.length; i++) {
-    float32[i] = int16[i] / 32768.0;
+  // Use DataView with explicit little-endian flag to prevent waveform inversion
+  const dataView = new DataView(bytes.buffer);
+  const float32Data = new Float32Array(Math.floor(bytes.length / 2));
+  for (let i = 0; i < float32Data.length; i++) {
+    const int16 = dataView.getInt16(i * 2, true); // true = force little-endian
+    float32Data[i] = int16 / 32768.0;
   }
-  return float32;
+  return float32Data;
 }
 
 function CorrectionCard({ correction }: { correction: Correction }) {
@@ -314,7 +313,7 @@ export default function App() {
     (base64Data: string) => {
       if (!audioCtxRef.current || !masterGainRef.current) return;
 
-      const float32Data = base64ToFloat32Array(base64Data);
+      const float32Data = decodeGeminiAudio(base64Data);
 
       // Buffer at exact Gemini output rate (16 kHz PCM)
       const buffer = audioCtxRef.current.createBuffer(1, float32Data.length, 16000);
@@ -322,10 +321,11 @@ export default function App() {
 
       masterGainRef.current.gain.setValueAtTime(1, 0);
 
-      // Only add the 50 ms safety offset when the queue has fallen behind —
-      // never add it between consecutive chunks (that causes inter-chunk gaps)
-      if (nextPlayTimeRef.current < audioCtxRef.current.currentTime) {
-        nextPlayTimeRef.current = audioCtxRef.current.currentTime + 0.05;
+      // 200ms jitter buffer: if the queue has fallen behind current time,
+      // push nextPlayTime 200ms into the future to absorb network jitter
+      const currentTime = audioCtxRef.current.currentTime;
+      if (nextPlayTimeRef.current < currentTime + 0.2) {
+        nextPlayTimeRef.current = currentTime + 0.2;
       }
 
       const source = audioCtxRef.current.createBufferSource();
