@@ -1,8 +1,11 @@
 import { WebSocket as NodeWS, WebSocketServer } from "ws";
 import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
+import jwt from "jsonwebtoken";
 import { logger } from "./lib/logger";
 import { logGrammarError } from "./db";
+
+const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
 const GEMINI_WS_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
 
@@ -47,10 +50,27 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
   const wss = new WebSocketServer({ server: httpServer, path: "/ws/gemini-live" });
 
   wss.on("connection", (clientWs: NodeWS, req: IncomingMessage) => {
-    // Extract optional scenario query param: /ws/gemini-live?scenario=job_interview
     const reqUrl = new URL(req.url ?? "/", "http://localhost");
     const scenario = reqUrl.searchParams.get("scenario");
-    logger.info({ url: req.url, scenario }, "Browser client connected");
+    const token = reqUrl.searchParams.get("token");
+
+    // Verify JWT — reject connection if invalid
+    let userId: number | null = null;
+    if (token) {
+      try {
+        const payload = jwt.verify(token, JWT_SECRET) as { userId: number; username: string };
+        userId = payload.userId;
+        logger.info({ url: req.url, scenario, userId }, "Browser client connected");
+      } catch {
+        logger.warn("WS connection rejected: invalid JWT");
+        clientWs.close(4401, "Unauthorized");
+        return;
+      }
+    } else {
+      logger.warn("WS connection rejected: no token");
+      clientWs.close(4401, "Unauthorized");
+      return;
+    }
 
     const sessionId = randomBytes(8).toString("hex");
     let geminiWs: NodeWS | null = null;
@@ -236,7 +256,8 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                     sessionId,
                     args.original_text ?? "",
                     args.corrected_text ?? "",
-                    args.mistake_type ?? ""
+                    args.mistake_type ?? "",
+                    userId
                   );
                   // Broadcast the correction to the frontend for real-time UI update
                   if (clientWs.readyState === NodeWS.OPEN) {

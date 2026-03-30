@@ -39,9 +39,13 @@ const SCENARIOS: Scenario[] = [
 
 const WS_PATH = "/ws/gemini-live";
 
-function getWsUrl(scenario: string): string {
+function getApiBase(): string {
+  return `${window.location.protocol}//${window.location.host}`;
+}
+
+function getWsUrl(scenario: string, token: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}${WS_PATH}?scenario=${encodeURIComponent(scenario)}`;
+  return `${proto}//${window.location.host}${WS_PATH}?scenario=${encodeURIComponent(scenario)}&token=${encodeURIComponent(token)}`;
 }
 
 function base64ToFloat32Array(base64: string): Float32Array<ArrayBuffer> {
@@ -77,7 +81,157 @@ function CorrectionCard({ correction }: { correction: Correction }) {
   );
 }
 
+// ──────────────────────────────────────────────────────────
+// Auth screen
+// ──────────────────────────────────────────────────────────
+function AuthScreen({ onAuth }: { onAuth: (token: string, username: string) => void }) {
+  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const endpoint = mode === "signup" ? "/api/register" : "/api/login";
+      const res = await fetch(`${getApiBase()}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      const data = (await res.json()) as { token?: string; username?: string; error?: string };
+      if (!res.ok) {
+        setError(data.error ?? "Something went wrong");
+      } else if (data.token && data.username) {
+        localStorage.setItem("auth_token", data.token);
+        localStorage.setItem("auth_username", data.username);
+        onAuth(data.token, data.username);
+      }
+    } catch {
+      setError("Network error — please try again");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
+      {/* Background glows */}
+      <div className="absolute inset-0 pointer-events-none">
+        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
+        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
+      </div>
+
+      <div className="relative z-10 w-full max-w-sm">
+        {/* Logo / title */}
+        <div className="text-center mb-8 space-y-2">
+          <div className="mx-auto w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-xl shadow-indigo-900/50 mb-4">
+            <svg className="w-7 h-7 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+            </svg>
+          </div>
+          <h1 className="text-3xl font-bold text-white tracking-tight">AI English Tutor</h1>
+          <p className="text-indigo-300/80 text-sm">Real-time voice coaching powered by Gemini</p>
+        </div>
+
+        {/* Card */}
+        <div className="bg-white/5 border border-white/10 rounded-2xl p-7 backdrop-blur-sm shadow-2xl">
+          {/* Tab toggle */}
+          <div className="flex rounded-xl bg-black/20 p-1 mb-6">
+            {(["login", "signup"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => { setMode(m); setError(""); }}
+                className={`flex-1 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${
+                  mode === m
+                    ? "bg-indigo-600 text-white shadow-md"
+                    : "text-white/50 hover:text-white/80"
+                }`}
+              >
+                {m === "login" ? "Log In" : "Sign Up"}
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-indigo-300/80 uppercase tracking-wide">Username</label>
+              <input
+                type="text"
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="your_username"
+                required
+                className="w-full px-4 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white placeholder-white/25 text-sm focus:outline-none focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 transition-all"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-indigo-300/80 uppercase tracking-wide">Password</label>
+              <input
+                type="password"
+                autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                required
+                className="w-full px-4 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white placeholder-white/25 text-sm focus:outline-none focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 transition-all"
+              />
+              {mode === "signup" && (
+                <p className="text-xs text-white/30">At least 6 characters</p>
+              )}
+            </div>
+
+            {error && (
+              <div className="px-4 py-2.5 rounded-xl bg-red-500/10 border border-red-500/25 text-red-300 text-sm animate-fade-slide-in">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-600/50 text-white font-semibold rounded-xl shadow-lg shadow-indigo-900/40 transition-all duration-200 active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-transparent flex items-center justify-center gap-2"
+            >
+              {loading ? (
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                mode === "login" ? "Log In" : "Create Account"
+              )}
+            </button>
+          </form>
+        </div>
+
+        <p className="text-center text-white/25 text-xs mt-5">
+          {mode === "login" ? "Don't have an account?" : "Already have an account?"}{" "}
+          <button
+            type="button"
+            onClick={() => { setMode(mode === "login" ? "signup" : "login"); setError(""); }}
+            className="text-indigo-400 hover:text-indigo-300 font-medium transition-colors"
+          >
+            {mode === "login" ? "Sign up" : "Log in"}
+          </button>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ──────────────────────────────────────────────────────────
+// Main app
+// ──────────────────────────────────────────────────────────
 export default function App() {
+  const [screen, setScreen] = useState<"auth" | "app">(() => {
+    const t = localStorage.getItem("auth_token");
+    return t ? "app" : "auth";
+  });
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem("auth_token"));
+  const [authUsername, setAuthUsername] = useState<string | null>(() => localStorage.getItem("auth_username"));
+
   const [sessionState, setSessionState] = useState<SessionState>("idle");
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
   const [micVolume, setMicVolume] = useState(0);
@@ -99,6 +253,23 @@ export default function App() {
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
+
+  const handleAuth = useCallback((newToken: string, username: string) => {
+    setToken(newToken);
+    setAuthUsername(username);
+    setScreen("app");
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem("auth_token");
+    localStorage.removeItem("auth_username");
+    setToken(null);
+    setAuthUsername(null);
+    setScreen("auth");
+    setSelectedScenario(null);
+    setCorrections([]);
+    setSessionState("idle");
+  }, []);
 
   const stopAiAudio = useCallback(() => {
     if (masterGainRef.current) {
@@ -224,6 +395,7 @@ export default function App() {
   );
 
   const startSession = useCallback(async () => {
+    if (!token) return;
     try {
       setSessionState("connecting");
       setStatusText("Connecting...");
@@ -254,7 +426,7 @@ export default function App() {
       analyser.connect(processor);
       processor.connect(audioCtx.destination);
 
-      const ws = new WebSocket(getWsUrl(selectedScenario ?? "casual_chat"));
+      const ws = new WebSocket(getWsUrl(selectedScenario ?? "casual_chat", token));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
@@ -262,6 +434,10 @@ export default function App() {
       ws.onmessage = handleMessage;
       ws.onerror = () => stopSession({ message: "Connection error — please try again" });
       ws.onclose = (e) => {
+        if (e.code === 4401) {
+          handleLogout();
+          return;
+        }
         if (e.code !== 1000 && sessionActiveRef.current) {
           console.warn("WebSocket Disconnected - Session Lost");
           stopSession({ message: `Disconnected (${e.code}) — please try again` });
@@ -316,12 +492,17 @@ export default function App() {
     } catch (err) {
       stopSession({ message: `Failed to start: ${err instanceof Error ? err.message : "Unknown error"}` });
     }
-  }, [handleMessage, selectedScenario, stopAiAudio, stopSession]);
+  }, [handleMessage, handleLogout, selectedScenario, stopAiAudio, stopSession, token]);
 
   useEffect(() => {
     return () => { stopSession(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ── Auth screen ──
+  if (screen === "auth") {
+    return <AuthScreen onAuth={handleAuth} />;
+  }
 
   const isActive = sessionState !== "idle" && sessionState !== "error";
   const pulseScale = isActive ? (sessionState === "ai-speaking" ? 1.15 : 1 + micVolume * 0.35) : 1;
@@ -331,6 +512,21 @@ export default function App() {
       <div className="absolute inset-0 pointer-events-none">
         <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
         <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
+      </div>
+
+      {/* Logout button */}
+      <div className="absolute top-4 right-4 z-20 flex items-center gap-3">
+        {authUsername && (
+          <span className="text-white/40 text-xs hidden sm:block">
+            {authUsername}
+          </span>
+        )}
+        <button
+          onClick={handleLogout}
+          className="px-3.5 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/60 hover:text-white text-xs font-medium transition-all duration-200"
+        >
+          Log Out
+        </button>
       </div>
 
       {/* Left: mic + controls */}
@@ -468,38 +664,40 @@ export default function App() {
         {sessionState === "error" && <p className="text-xs text-red-400/70">{statusText}</p>}
       </div>
 
-      {/* Right: Session Feedback sidebar */}
-      <div className="relative z-10 w-80 xl:w-96 flex flex-col border-l border-white/10 bg-black/20 backdrop-blur-sm">
-        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between shrink-0">
-          <div>
-            <h2 className="text-white font-semibold text-sm">Session Feedback</h2>
-            <p className="text-indigo-400/70 text-xs mt-0.5">Grammar corrections in real-time</p>
-          </div>
-          {corrections.length > 0 && (
-            <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-300 text-xs font-semibold border border-indigo-500/30">
-              {corrections.length}
-            </span>
-          )}
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {corrections.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-48 text-center gap-3">
-              <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
-                <svg className="w-6 h-6 text-indigo-400/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
-                </svg>
-              </div>
-              <div>
-                <p className="text-white/40 text-sm font-medium">No corrections yet</p>
-                <p className="text-white/25 text-xs mt-1">Mistakes will appear here as you practice</p>
-              </div>
+      {/* Right: Session Feedback sidebar — only visible during an active session */}
+      {isActive && (
+        <div className="relative z-10 w-80 xl:w-96 flex flex-col border-l border-white/10 bg-black/20 backdrop-blur-sm animate-fade-slide-in">
+          <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between shrink-0">
+            <div>
+              <h2 className="text-white font-semibold text-sm">Session Feedback</h2>
+              <p className="text-indigo-400/70 text-xs mt-0.5">Grammar corrections in real-time</p>
             </div>
-          ) : (
-            corrections.map((c) => <CorrectionCard key={c.id} correction={c} />)
-          )}
+            {corrections.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-300 text-xs font-semibold border border-indigo-500/30">
+                {corrections.length}
+              </span>
+            )}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            {corrections.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-48 text-center gap-3">
+                <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
+                  <svg className="w-6 h-6 text-indigo-400/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
+                  </svg>
+                </div>
+                <div>
+                  <p className="text-white/40 text-sm font-medium">No corrections yet</p>
+                  <p className="text-white/25 text-xs mt-1">Mistakes will appear here as you practice</p>
+                </div>
+              </div>
+            ) : (
+              corrections.map((c) => <CorrectionCard key={c.id} correction={c} />)
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       <style>{`
         @keyframes wave { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
