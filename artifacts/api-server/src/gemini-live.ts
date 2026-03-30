@@ -218,6 +218,17 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                     args.corrected_text ?? "",
                     args.mistake_type ?? ""
                   );
+                  // Broadcast the correction to the frontend for real-time UI update
+                  if (clientWs.readyState === NodeWS.OPEN) {
+                    clientWs.send(JSON.stringify({
+                      type: "grammar_correction",
+                      data: {
+                        original: args.original_text ?? "",
+                        corrected: args.corrected_text ?? "",
+                        type: args.mistake_type ?? "",
+                      },
+                    }));
+                  }
                   functionResponses.push({
                     id: callId,
                     response: { output: "success" },

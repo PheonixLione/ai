@@ -2,6 +2,13 @@ import { useEffect, useRef, useState, useCallback } from "react";
 
 type SessionState = "idle" | "connecting" | "ready" | "listening" | "ai-speaking" | "error";
 
+type Correction = {
+  id: string;
+  original: string;
+  corrected: string;
+  mistakeType: string;
+};
+
 const WS_PATH = "/ws/gemini-live";
 
 function getWsUrl(): string {
@@ -24,10 +31,29 @@ function base64ToFloat32Array(base64: string): Float32Array<ArrayBuffer> {
   return float32;
 }
 
+function CorrectionCard({ correction }: { correction: Correction }) {
+  return (
+    <div className="animate-fade-slide-in bg-white/5 rounded-xl border border-white/10 p-4 space-y-2.5 backdrop-blur-sm">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 text-red-400 font-bold text-base leading-none shrink-0">✗</span>
+        <p className="text-red-300/90 text-sm leading-snug">{correction.original}</p>
+      </div>
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 text-emerald-400 font-bold text-base leading-none shrink-0">✓</span>
+        <p className="text-emerald-300 text-sm font-medium leading-snug">{correction.corrected}</p>
+      </div>
+      <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium">
+        {correction.mistakeType}
+      </span>
+    </div>
+  );
+}
+
 export default function App() {
   const [sessionState, setSessionState] = useState<SessionState>("idle");
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
   const [micVolume, setMicVolume] = useState(0);
+  const [corrections, setCorrections] = useState<Correction[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -36,32 +62,24 @@ export default function App() {
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  // Pre-scheduled playback: nextPlayTime is the AudioContext timestamp where the next chunk starts
   const nextPlayTimeRef = useRef<number>(0);
-  // All currently scheduled (not yet ended) AI source nodes — for instant barge-in kill
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
-  // True once backend signals turnComplete; we switch to "listening" when all sources finish
   const turnCompleteReceivedRef = useRef(false);
   const isAiSpeakingRef = useRef(false);
-  // Tracks when sustained loud speech above the barge-in threshold started (ms timestamp)
   const bargeInSpeakStartRef = useRef<number>(0);
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
 
-  // Immediately silence all AI audio — cuts via GainNode (zero-latency) then clears queue
   const stopAiAudio = useCallback(() => {
-    // Ramp gain to 0 immediately to avoid clicks, then kill the source
     if (masterGainRef.current) {
       masterGainRef.current.gain.cancelScheduledValues(0);
       masterGainRef.current.gain.setValueAtTime(0, 0);
     }
-    // Stop every pre-scheduled source node immediately
     activeSourcesRef.current.forEach((src) => {
       try { src.stop(); } catch {}
     });
     activeSourcesRef.current.clear();
-    // Reset scheduler so the next AI response starts at currentTime, not in the future
     nextPlayTimeRef.current = 0;
     turnCompleteReceivedRef.current = false;
     isAiSpeakingRef.current = false;
@@ -75,10 +93,8 @@ export default function App() {
       const audioBuffer = audioCtxRef.current.createBuffer(1, float32.length, 24000);
       audioBuffer.copyToChannel(float32, 0);
 
-      // Restore gain (may have been zeroed by barge-in)
       masterGainRef.current.gain.setValueAtTime(1, 0);
 
-      // Schedule this chunk to start exactly where the previous one ended — gapless
       const startTime = Math.max(audioCtxRef.current.currentTime, nextPlayTimeRef.current);
       nextPlayTimeRef.current = startTime + audioBuffer.duration;
 
@@ -89,7 +105,6 @@ export default function App() {
 
       source.onended = () => {
         activeSourcesRef.current.delete(source);
-        // If all chunks have finished AND backend already signalled turn done → switch state
         if (activeSourcesRef.current.size === 0 && turnCompleteReceivedRef.current) {
           turnCompleteReceivedRef.current = false;
           isAiSpeakingRef.current = false;
@@ -151,7 +166,6 @@ export default function App() {
       } else if (type === "audio") {
         enqueueAiAudio(msg.data as string);
       } else if (type === "turnComplete") {
-        // If all audio already finished playing, switch immediately; otherwise let onended do it
         if (activeSourcesRef.current.size === 0) {
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
@@ -159,8 +173,18 @@ export default function App() {
             setStatusText("Listening...");
           }
         } else {
-          // Still playing — last chunk's onended will check this flag and switch state
           turnCompleteReceivedRef.current = true;
+        }
+      } else if (type === "grammar_correction") {
+        const data = msg.data as { original: string; corrected: string; type: string } | undefined;
+        if (data) {
+          const newCorrection: Correction = {
+            id: crypto.randomUUID(),
+            original: data.original,
+            corrected: data.corrected,
+            mistakeType: data.type,
+          };
+          setCorrections((prev) => [newCorrection, ...prev]);
         }
       } else if (type === "error") {
         stopSession({ message: `Error: ${msg.message as string}` });
@@ -182,7 +206,6 @@ export default function App() {
       const audioCtx = new AudioContext({ sampleRate: 16000 });
       audioCtxRef.current = audioCtx;
 
-      // Master gain node — set to 0 for instant AI audio kill on barge-in
       const masterGain = audioCtx.createGain();
       masterGain.gain.value = 1;
       masterGain.connect(audioCtx.destination);
@@ -196,7 +219,6 @@ export default function App() {
       analyserRef.current = analyser;
       source.connect(analyser);
 
-      // 2048-sample buffer = ~128ms at 16kHz — frequent enough for low latency
       const processor = audioCtx.createScriptProcessor(2048, 1, 1);
       processorRef.current = processor;
       analyser.connect(processor);
@@ -235,8 +257,6 @@ export default function App() {
         const normalized = Math.min(1, avg / 80);
         setMicVolume(normalized);
 
-        // Barge-in: require 150ms of sustained loud speech to avoid false triggers
-        // (keyboard clacks, coughs, background noise)
         if (isAiSpeakingRef.current) {
           if (normalized > 0.15) {
             if (bargeInSpeakStartRef.current === 0) {
@@ -251,7 +271,6 @@ export default function App() {
               setStatusText("Listening...");
             }
           } else {
-            // Volume dropped — reset sustain timer
             bargeInSpeakStartRef.current = 0;
           }
         } else {
@@ -278,13 +297,14 @@ export default function App() {
   const pulseScale = isActive ? (sessionState === "ai-speaking" ? 1.15 : 1 + micVolume * 0.35) : 1;
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden">
+    <div className="min-h-screen flex bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden">
       <div className="absolute inset-0 pointer-events-none">
         <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
         <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
       </div>
 
-      <div className="relative z-10 flex flex-col items-center gap-10 px-6 text-center max-w-md">
+      {/* Left: mic + controls */}
+      <div className="relative z-10 flex flex-col items-center justify-center flex-1 gap-10 px-6 text-center">
         <div className="space-y-2">
           <h1 className="text-4xl font-bold text-white tracking-tight">AI English Tutor</h1>
           <p className="text-indigo-300 text-sm">Real-time voice conversation powered by Gemini</p>
@@ -374,9 +394,42 @@ export default function App() {
           )}
         </div>
 
-        {sessionState === "listening" && <p className="text-xs text-indigo-400/70">Speak naturally — pause to send, interrupt to barge in</p>}
+        {sessionState === "listening" && <p className="text-xs text-indigo-400/70">Speak naturally — Gemini detects when you pause</p>}
         {sessionState === "ai-speaking" && <p className="text-xs text-violet-400/70">Speak to interrupt the AI instantly</p>}
         {sessionState === "error" && <p className="text-xs text-red-400/70">{statusText}</p>}
+      </div>
+
+      {/* Right: Session Feedback sidebar */}
+      <div className="relative z-10 w-80 xl:w-96 flex flex-col border-l border-white/10 bg-black/20 backdrop-blur-sm">
+        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between shrink-0">
+          <div>
+            <h2 className="text-white font-semibold text-sm">Session Feedback</h2>
+            <p className="text-indigo-400/70 text-xs mt-0.5">Grammar corrections in real-time</p>
+          </div>
+          {corrections.length > 0 && (
+            <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-300 text-xs font-semibold border border-indigo-500/30">
+              {corrections.length}
+            </span>
+          )}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {corrections.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-48 text-center gap-3">
+              <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
+                <svg className="w-6 h-6 text-indigo-400/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
+                </svg>
+              </div>
+              <div>
+                <p className="text-white/40 text-sm font-medium">No corrections yet</p>
+                <p className="text-white/25 text-xs mt-1">Mistakes will appear here as you practice</p>
+              </div>
+            </div>
+          ) : (
+            corrections.map((c) => <CorrectionCard key={c.id} correction={c} />)
+          )}
+        </div>
       </div>
 
       <style>{`
