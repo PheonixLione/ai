@@ -43,6 +43,8 @@ export default function App() {
   // True once backend signals turnComplete; we switch to "listening" when all sources finish
   const turnCompleteReceivedRef = useRef(false);
   const isAiSpeakingRef = useRef(false);
+  // Tracks when sustained loud speech above the barge-in threshold started (ms timestamp)
+  const bargeInSpeakStartRef = useRef<number>(0);
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
@@ -209,6 +211,7 @@ export default function App() {
       ws.onerror = () => stopSession({ message: "Connection error — please try again" });
       ws.onclose = (e) => {
         if (e.code !== 1000 && sessionActiveRef.current) {
+          console.warn("WebSocket Disconnected - Session Lost");
           stopSession({ message: `Disconnected (${e.code}) — please try again` });
         }
       };
@@ -233,14 +236,27 @@ export default function App() {
         const normalized = Math.min(1, avg / 80);
         setMicVolume(normalized);
 
-        // Barge-in: user speaks loudly while AI is playing → instant local kill
-        if (isAiSpeakingRef.current && normalized > 0.15) {
-          stopAiAudio();
-          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            wsRef.current.send(JSON.stringify({ type: "interrupt" }));
+        // Barge-in: require 150ms of sustained loud speech to avoid false triggers
+        // (keyboard clacks, coughs, background noise)
+        if (isAiSpeakingRef.current) {
+          if (normalized > 0.15) {
+            if (bargeInSpeakStartRef.current === 0) {
+              bargeInSpeakStartRef.current = performance.now();
+            } else if (performance.now() - bargeInSpeakStartRef.current >= 150) {
+              bargeInSpeakStartRef.current = 0;
+              stopAiAudio();
+              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                wsRef.current.send(JSON.stringify({ type: "interrupt" }));
+              }
+              setSessionState("listening");
+              setStatusText("Listening...");
+            }
+          } else {
+            // Volume dropped — reset sustain timer
+            bargeInSpeakStartRef.current = 0;
           }
-          setSessionState("listening");
-          setStatusText("Listening...");
+        } else {
+          bargeInSpeakStartRef.current = 0;
         }
 
         animFrameRef.current = requestAnimationFrame(updateVolume);

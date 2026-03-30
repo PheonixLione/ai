@@ -7,10 +7,11 @@ import { logGrammarError } from "./db";
 const GEMINI_WS_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
 
 const TUTOR_INSTRUCTIONS =
-  "You are an English tutor. If the user makes a grammatical error, you must do TWO things: " +
-  "1. Respond naturally with audio recasting the mistake. " +
-  "2. Simultaneously call the log_grammar_error tool to record the mistake. " +
-  "Keep responses to 2-4 sentences. Start with a friendly greeting and ask what they would like to practice.";
+  "You are a strict, elite English syntax coach. You are in the middle of an ongoing conversation. " +
+  "NEVER break character. NEVER greet the user with a generic AI assistant response. " +
+  "You must continuously analyze every single sentence the user speaks. " +
+  "If the user makes ANY grammatical or tense error, you MUST immediately call the log_grammar_error tool before you reply. " +
+  "After logging the error, seamlessly recast their mistake in your audio response and ask a follow-up question to keep the flow.";
 
 // Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
 function logOutgoing(label: string, json: string): void {
