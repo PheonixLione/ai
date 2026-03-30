@@ -48,15 +48,17 @@ function getWsUrl(scenario: string, token: string): string {
   return `${proto}//${window.location.host}${WS_PATH}?scenario=${encodeURIComponent(scenario)}&token=${encodeURIComponent(token)}`;
 }
 
-function base64ToFloat32Array(base64: string): Float32Array<ArrayBuffer> {
+function base64ToFloat32Array(base64: string): Float32Array {
+  // Step 1: decode base64 → binary bytes
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  const int16 = new Int16Array(bytes.buffer as ArrayBuffer);
-  const buf = new ArrayBuffer(int16.length * 4);
-  const float32 = new Float32Array(buf);
+  // Step 2: read bytes as little-endian 16-bit PCM integers
+  const int16 = new Int16Array(bytes.buffer);
+  // Step 3: normalize to float32 in [-1.0, 1.0]
+  const float32 = new Float32Array(int16.length);
   for (let i = 0; i < int16.length; i++) {
     float32[i] = int16[i] / 32768.0;
   }
@@ -291,17 +293,22 @@ export default function App() {
     (base64Data: string) => {
       if (!audioCtxRef.current || !masterGainRef.current) return;
 
-      const float32 = base64ToFloat32Array(base64Data);
-      const audioBuffer = audioCtxRef.current.createBuffer(1, float32.length, 24000);
-      audioBuffer.copyToChannel(float32, 0);
+      const float32Data = base64ToFloat32Array(base64Data);
+
+      // Buffer at exact Gemini output rate (16 kHz PCM)
+      const buffer = audioCtxRef.current.createBuffer(1, float32Data.length, 16000);
+      buffer.getChannelData(0).set(float32Data);
 
       masterGainRef.current.gain.setValueAtTime(1, 0);
 
-      const startTime = Math.max(audioCtxRef.current.currentTime + 0.05, nextPlayTimeRef.current);
-      nextPlayTimeRef.current = startTime + audioBuffer.duration;
+      // Only add the 50 ms safety offset when the queue has fallen behind —
+      // never add it between consecutive chunks (that causes inter-chunk gaps)
+      if (nextPlayTimeRef.current < audioCtxRef.current.currentTime) {
+        nextPlayTimeRef.current = audioCtxRef.current.currentTime + 0.05;
+      }
 
       const source = audioCtxRef.current.createBufferSource();
-      source.buffer = audioBuffer;
+      source.buffer = buffer;
       source.connect(masterGainRef.current);
       activeSourcesRef.current.add(source);
 
@@ -317,7 +324,8 @@ export default function App() {
         }
       };
 
-      source.start(startTime);
+      source.start(nextPlayTimeRef.current);
+      nextPlayTimeRef.current += buffer.duration;
 
       if (!isAiSpeakingRef.current) {
         isAiSpeakingRef.current = true;
