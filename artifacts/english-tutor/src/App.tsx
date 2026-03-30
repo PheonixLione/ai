@@ -321,11 +321,11 @@ export default function App() {
 
       masterGainRef.current.gain.setValueAtTime(1, 0);
 
-      // 200ms jitter buffer: if the queue has fallen behind current time,
-      // push nextPlayTime 200ms into the future to absorb network jitter
+      // Only reset the playhead when we have genuinely fallen behind currentTime —
+      // never bump mid-stream chunks forward (that creates per-chunk gaps)
       const currentTime = audioCtxRef.current.currentTime;
-      if (nextPlayTimeRef.current < currentTime + 0.2) {
-        nextPlayTimeRef.current = currentTime + 0.2;
+      if (nextPlayTimeRef.current < currentTime) {
+        nextPlayTimeRef.current = currentTime + 0.1; // 100ms buffer to absorb first-chunk jitter
       }
 
       const source = audioCtxRef.current.createBufferSource();
