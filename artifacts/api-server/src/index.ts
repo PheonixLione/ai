@@ -2,6 +2,7 @@ import http from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { attachGeminiLiveRelay } from "./gemini-live";
+import { initDb } from "./db";
 
 const rawPort = process.env["PORT"];
 
@@ -20,6 +21,8 @@ if (Number.isNaN(port) || port <= 0) {
 const httpServer = http.createServer(app);
 
 attachGeminiLiveRelay(httpServer);
+
+initDb().catch((err) => logger.error({ err }, "Failed to initialize database"));
 
 httpServer.listen(port, () => {
   logger.info({ port }, "Server listening");

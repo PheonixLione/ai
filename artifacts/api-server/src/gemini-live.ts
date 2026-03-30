@@ -1,12 +1,15 @@
 import { WebSocket as NodeWS, WebSocketServer } from "ws";
 import { IncomingMessage, Server } from "http";
+import { randomBytes } from "crypto";
 import { logger } from "./lib/logger";
+import { logGrammarError } from "./db";
 
 const GEMINI_WS_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
 
 const TUTOR_INSTRUCTIONS =
-  "You are a warm, encouraging AI English tutor. Help the user improve their spoken English through natural conversation. " +
-  "Gently correct grammar mistakes by modeling the correct form. Ask follow-up questions. " +
+  "You are an English tutor. If the user makes a grammatical error, you must do TWO things: " +
+  "1. Respond naturally with audio recasting the mistake. " +
+  "2. Simultaneously call the log_grammar_error tool to record the mistake. " +
   "Keep responses to 2-4 sentences. Start with a friendly greeting and ask what they would like to practice.";
 
 // Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
@@ -28,6 +31,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
   wss.on("connection", (clientWs: NodeWS, req: IncomingMessage) => {
     logger.info({ url: req.url }, "Browser client connected");
 
+    const sessionId = randomBytes(8).toString("hex");
     let geminiWs: NodeWS | null = null;
     // True once setupComplete has been received — nothing is forwarded to Gemini before this
     let sessionReady = false;
@@ -97,12 +101,40 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             generationConfig: {
               responseModalities: ["AUDIO"],
             },
+            tools: [
+              {
+                functionDeclarations: [
+                  {
+                    name: "log_grammar_error",
+                    description: "Record a grammar mistake made by the user during the session.",
+                    parameters: {
+                      type: "OBJECT",
+                      properties: {
+                        original_text: {
+                          type: "STRING",
+                          description: "The incorrect sentence or phrase as the user said it.",
+                        },
+                        corrected_text: {
+                          type: "STRING",
+                          description: "The grammatically correct version of the sentence.",
+                        },
+                        mistake_type: {
+                          type: "STRING",
+                          description: "Category of the error, e.g. 'subject-verb agreement', 'tense', 'article', 'preposition'.",
+                        },
+                      },
+                      required: ["original_text", "corrected_text", "mistake_type"],
+                    },
+                  },
+                ],
+              },
+            ],
           },
         };
         sendToGemini(geminiWs!, setupMsg, "setup");
       });
 
-      geminiWs.on("message", (data: Buffer) => {
+      geminiWs.on("message", async (data: Buffer) => {
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(data.toString());
@@ -159,6 +191,53 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             clearInterrupted("turnComplete");
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "turnComplete" }));
+            }
+          }
+        }
+
+        // Handle function calls from Gemini
+        const toolCall = msg.toolCall as Record<string, unknown> | undefined;
+        if (toolCall) {
+          const functionCalls = toolCall.functionCalls as Array<Record<string, unknown>> | undefined;
+          if (functionCalls && functionCalls.length > 0) {
+            const functionResponses: Array<Record<string, unknown>> = [];
+
+            for (const call of functionCalls) {
+              const callId = call.id as string;
+              const name = call.name as string;
+              const args = call.args as Record<string, string> | undefined;
+
+              logger.info({ name, args }, "Tool call received from Gemini");
+
+              if (name === "log_grammar_error" && args) {
+                try {
+                  await logGrammarError(
+                    sessionId,
+                    args.original_text ?? "",
+                    args.corrected_text ?? "",
+                    args.mistake_type ?? ""
+                  );
+                  functionResponses.push({
+                    id: callId,
+                    response: { output: "success" },
+                  });
+                } catch (err) {
+                  logger.error({ err }, "Failed to log grammar error to DB");
+                  functionResponses.push({
+                    id: callId,
+                    response: { output: "error", message: String(err) },
+                  });
+                }
+              }
+            }
+
+            // Send function responses back so Gemini can continue the conversation
+            if (functionResponses.length > 0 && geminiWs && geminiWs.readyState === NodeWS.OPEN) {
+              sendToGemini(
+                geminiWs,
+                { toolResponse: { functionResponses } },
+                "tool-response"
+              );
             }
           }
         }
