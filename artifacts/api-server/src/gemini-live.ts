@@ -6,12 +6,29 @@ import { logGrammarError } from "./db";
 
 const GEMINI_WS_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
 
-const TUTOR_INSTRUCTIONS =
-  "You are a strict, elite English syntax coach. You are in the middle of an ongoing conversation. " +
-  "NEVER break character. NEVER greet the user with a generic AI assistant response. " +
+const GRAMMAR_COACH_INSTRUCTIONS =
+  "You are also a strict English syntax coach. " +
+  "NEVER break character. " +
   "You must continuously analyze every single sentence the user speaks. " +
   "If the user makes ANY grammatical or tense error, you MUST immediately call the log_grammar_error tool before you reply. " +
   "After logging the error, seamlessly recast their mistake in your audio response and ask a follow-up question to keep the flow.";
+
+const SCENARIO_ROLES: Record<string, string> = {
+  job_interview:
+    "You are a strict, no-nonsense hiring manager conducting a job interview for a software engineering position. " +
+    "Ask tough but fair interview questions. Push back on vague answers. Keep the candidate on their toes.",
+  restaurant:
+    "You are a friendly but attentive restaurant server helping a customer choose their meal. " +
+    "Describe specials enthusiastically, take their order, and respond naturally to their choices.",
+  casual_chat:
+    "You are a warm, curious friend having a casual conversation. " +
+    "Keep the tone light, ask follow-up questions, and share your own thoughts to keep the dialogue flowing.",
+};
+
+function buildSystemInstruction(scenario: string | null): string {
+  const role = SCENARIO_ROLES[scenario ?? ""] ?? SCENARIO_ROLES["casual_chat"];
+  return `${role} ${GRAMMAR_COACH_INSTRUCTIONS}`;
+}
 
 // Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
 function logOutgoing(label: string, json: string): void {
@@ -30,7 +47,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
   const wss = new WebSocketServer({ server: httpServer, path: "/ws/gemini-live" });
 
   wss.on("connection", (clientWs: NodeWS, req: IncomingMessage) => {
-    logger.info({ url: req.url }, "Browser client connected");
+    // Extract optional scenario query param: /ws/gemini-live?scenario=job_interview
+    const reqUrl = new URL(req.url ?? "/", "http://localhost");
+    const scenario = reqUrl.searchParams.get("scenario");
+    logger.info({ url: req.url, scenario }, "Browser client connected");
 
     const sessionId = randomBytes(8).toString("hex");
     let geminiWs: NodeWS | null = null;
@@ -97,7 +117,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           setup: {
             model: "models/gemini-3.1-flash-live-preview",
             systemInstruction: {
-              parts: [{ text: TUTOR_INSTRUCTIONS }],
+              parts: [{ text: buildSystemInstruction(scenario) }],
             },
             generationConfig: {
               responseModalities: ["AUDIO"],

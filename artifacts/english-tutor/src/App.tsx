@@ -9,11 +9,39 @@ type Correction = {
   mistakeType: string;
 };
 
+type Scenario = {
+  key: string;
+  label: string;
+  description: string;
+  icon: string;
+};
+
+const SCENARIOS: Scenario[] = [
+  {
+    key: "job_interview",
+    label: "Job Interview",
+    description: "Practice answering tough interview questions with a strict hiring manager",
+    icon: "💼",
+  },
+  {
+    key: "restaurant",
+    label: "Ordering at a Restaurant",
+    description: "Order your meal, ask about specials, and navigate a real dining experience",
+    icon: "🍽️",
+  },
+  {
+    key: "casual_chat",
+    label: "Casual Chat",
+    description: "Have a relaxed, free-flowing conversation on any topic you like",
+    icon: "💬",
+  },
+];
+
 const WS_PATH = "/ws/gemini-live";
 
-function getWsUrl(): string {
+function getWsUrl(scenario: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}${WS_PATH}`;
+  return `${proto}//${window.location.host}${WS_PATH}?scenario=${encodeURIComponent(scenario)}`;
 }
 
 function base64ToFloat32Array(base64: string): Float32Array<ArrayBuffer> {
@@ -54,6 +82,7 @@ export default function App() {
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
   const [micVolume, setMicVolume] = useState(0);
   const [corrections, setCorrections] = useState<Correction[]>([]);
+  const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -225,7 +254,7 @@ export default function App() {
       analyser.connect(processor);
       processor.connect(audioCtx.destination);
 
-      const ws = new WebSocket(getWsUrl());
+      const ws = new WebSocket(getWsUrl(selectedScenario ?? "casual_chat"));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
@@ -287,7 +316,7 @@ export default function App() {
     } catch (err) {
       stopSession({ message: `Failed to start: ${err instanceof Error ? err.message : "Unknown error"}` });
     }
-  }, [handleMessage, stopAiAudio, stopSession]);
+  }, [handleMessage, selectedScenario, stopAiAudio, stopSession]);
 
   useEffect(() => {
     return () => { stopSession(); };
@@ -381,19 +410,58 @@ export default function App() {
           )}
         </div>
 
-        <div className="flex gap-3">
-          {!isActive ? (
-            <button onClick={startSession}
-              className="px-8 py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900">
-              Start Training
-            </button>
-          ) : (
-            <button onClick={() => stopSession()}
-              className="px-8 py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900">
-              End Session
-            </button>
-          )}
-        </div>
+        {/* Scenario selector — only shown when session is idle */}
+        {!isActive && (
+          <div className="w-full max-w-sm space-y-3">
+            <p className="text-indigo-300/80 text-xs font-medium uppercase tracking-widest text-center">Choose a scenario</p>
+            <div className="flex flex-col gap-2.5">
+              {SCENARIOS.map((s) => (
+                <button
+                  key={s.key}
+                  onClick={() => setSelectedScenario(s.key)}
+                  className={`w-full text-left px-4 py-3.5 rounded-xl border transition-all duration-200 active:scale-[0.98] focus:outline-none ${
+                    selectedScenario === s.key
+                      ? "bg-indigo-600/30 border-indigo-400/60 shadow-lg shadow-indigo-900/30"
+                      : "bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20"
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="text-xl leading-none">{s.icon}</span>
+                    <div className="min-w-0">
+                      <p className={`text-sm font-semibold leading-tight ${selectedScenario === s.key ? "text-indigo-200" : "text-white"}`}>
+                        {s.label}
+                      </p>
+                      <p className="text-xs text-white/40 mt-0.5 leading-snug">{s.description}</p>
+                    </div>
+                    {selectedScenario === s.key && (
+                      <div className="ml-auto shrink-0 w-5 h-5 rounded-full bg-indigo-500 flex items-center justify-center">
+                        <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                        </svg>
+                      </div>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {selectedScenario && (
+              <button
+                onClick={startSession}
+                className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900 animate-fade-slide-in"
+              >
+                Start Training
+              </button>
+            )}
+          </div>
+        )}
+
+        {isActive && (
+          <button onClick={() => stopSession()}
+            className="px-8 py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900">
+            End Session
+          </button>
+        )}
 
         {sessionState === "listening" && <p className="text-xs text-indigo-400/70">Speak naturally — Gemini detects when you pause</p>}
         {sessionState === "ai-speaking" && <p className="text-xs text-violet-400/70">Speak to interrupt the AI instantly</p>}
