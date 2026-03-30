@@ -175,7 +175,7 @@ export default function App() {
       setStatusText("Connecting...");
 
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: { noiseSuppression: true, echoCancellation: true, autoGainControl: true },
       });
       mediaStreamRef.current = stream;
 
@@ -218,7 +218,6 @@ export default function App() {
 
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-        if (isAiSpeakingRef.current) return;
 
         const input = e.inputBuffer.getChannelData(0);
         const int16 = new Int16Array(input.length);
