@@ -145,6 +145,7 @@ export default function App() {
     if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
 
     setMicVolume(0);
+    setCorrections([]);
     if (showError) {
       setSessionState("error");
       setStatusText(showError.message);
