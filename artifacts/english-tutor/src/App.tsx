@@ -48,6 +48,27 @@ function getWsUrl(scenario: string, token: string): string {
   return `${proto}//${window.location.host}${WS_PATH}?scenario=${encodeURIComponent(scenario)}&token=${encodeURIComponent(token)}`;
 }
 
+function downsampleBuffer(buffer: Float32Array, inputSampleRate: number, outputSampleRate: number): Float32Array {
+  if (inputSampleRate === outputSampleRate) return buffer;
+  const sampleRateRatio = inputSampleRate / outputSampleRate;
+  const newLength = Math.round(buffer.length / sampleRateRatio);
+  const result = new Float32Array(newLength);
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+  while (offsetResult < result.length) {
+    const nextOffsetBuffer = Math.round((offsetResult + 1) * sampleRateRatio);
+    let accum = 0, count = 0;
+    for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) {
+      accum += buffer[i];
+      count++;
+    }
+    result[offsetResult] = accum / count;
+    offsetResult++;
+    offsetBuffer = nextOffsetBuffer;
+  }
+  return result;
+}
+
 function base64ToFloat32Array(base64: string): Float32Array {
   // Step 1: decode base64 → binary bytes
   const binary = atob(base64);
@@ -424,7 +445,8 @@ export default function App() {
       });
       mediaStreamRef.current = stream;
 
-      const audioCtx = new AudioContext({ sampleRate: 16000 });
+      // Use the browser's native sample rate — we downsample manually to 16kHz before sending
+      const audioCtx = new AudioContext();
       await audioCtx.resume();
       audioCtxRef.current = audioCtx;
 
@@ -433,6 +455,7 @@ export default function App() {
       masterGain.connect(audioCtx.destination);
       masterGainRef.current = masterGain;
 
+      // Fix 1: mic source connects ONLY to the processing chain — NOT to destination
       const source = audioCtx.createMediaStreamSource(stream);
       sourceNodeRef.current = source;
 
@@ -444,7 +467,12 @@ export default function App() {
       const processor = audioCtx.createScriptProcessor(2048, 1, 1);
       processorRef.current = processor;
       analyser.connect(processor);
-      processor.connect(audioCtx.destination);
+      // Fix 1 cont: route processor through a silent gain so Chrome keeps it alive
+      //             but mic audio is never sent to speakers
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
 
       const ws = new WebSocket(getWsUrl(selectedScenario ?? "casual_chat", token));
       ws.binaryType = "arraybuffer";
@@ -496,11 +524,14 @@ export default function App() {
           }
         }
 
-        const int16 = new Int16Array(input.length);
-        for (let i = 0; i < input.length; i++) {
-          int16[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32767)));
+        // Fix 2 & 3: downsample native rate → 16000 Hz, then convert to Int16
+        const downsampled = downsampleBuffer(input, audioCtx.sampleRate, 16000);
+        const int16Data = new Int16Array(downsampled.length);
+        for (let i = 0; i < downsampled.length; i++) {
+          const s = Math.max(-1, Math.min(1, downsampled[i]));
+          int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
         }
-        wsRef.current.send(int16.buffer);
+        wsRef.current.send(int16Data.buffer);
       };
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
