@@ -45,8 +45,8 @@ function getApiBase(): string {
 
 function getWsUrl(scenario: string, token: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const username = localStorage.getItem("auth_username") ?? "";
-  const resumptionToken = username ? localStorage.getItem(`session_token_${username}`) : null;
+  const storedUserId = localStorage.getItem("auth_user_id");
+  const resumptionToken = storedUserId ? localStorage.getItem(`session_token_uid_${storedUserId}`) : null;
   const params = new URLSearchParams({ scenario, token });
   if (resumptionToken) params.set("resumption_token", resumptionToken);
   return `${proto}//${window.location.host}${WS_PATH}?${params.toString()}`;
@@ -289,10 +289,11 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
-    const username = localStorage.getItem("auth_username");
+    const storedUserId = localStorage.getItem("auth_user_id");
     localStorage.removeItem("auth_token");
     localStorage.removeItem("auth_username");
-    if (username) localStorage.removeItem(`session_token_${username}`);
+    localStorage.removeItem("auth_user_id");
+    if (storedUserId) localStorage.removeItem(`session_token_uid_${storedUserId}`);
     setToken(null);
     setAuthUsername(null);
     setScreen("auth");
@@ -417,6 +418,11 @@ export default function App() {
           clearTimeout(connTimeoutRef.current);
           connTimeoutRef.current = null;
         }
+        // Persist the server-assigned userId for stable session-token keying
+        const serverUserId = msg.userId as number | null | undefined;
+        if (serverUserId != null) {
+          localStorage.setItem("auth_user_id", String(serverUserId));
+        }
         setSessionState("listening");
         setStatusText("Listening...");
       } else if (type === "audio") {
@@ -450,9 +456,9 @@ export default function App() {
         });
       } else if (type === "session_token") {
         const sessionToken = msg.token as string | undefined;
-        const username = localStorage.getItem("auth_username");
-        if (sessionToken && username) {
-          localStorage.setItem(`session_token_${username}`, sessionToken);
+        const storedUserId = localStorage.getItem("auth_user_id");
+        if (sessionToken && storedUserId) {
+          localStorage.setItem(`session_token_uid_${storedUserId}`, sessionToken);
         }
       } else if (type === "error") {
         stopSession({ message: `Error: ${msg.message as string}` });

@@ -314,7 +314,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           }
 
           if (clientWs.readyState === NodeWS.OPEN) {
-            clientWs.send(JSON.stringify({ type: "ready" }));
+            clientWs.send(JSON.stringify({ type: "ready", userId: userId ?? null }));
           }
           return;
         }
