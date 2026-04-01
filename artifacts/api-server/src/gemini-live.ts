@@ -109,7 +109,7 @@ function sendToGemini(ws: NodeWS, msg: unknown, label: string): void {
 }
 
 export function attachGeminiLiveRelay(httpServer: Server): void {
-  const wss = new WebSocketServer({ server: httpServer, path: "/ws/gemini-live" });
+  const wss = new WebSocketServer({ server: httpServer, path: "/api/ws/gemini-live" });
 
   wss.on("connection", async (clientWs: NodeWS, req: IncomingMessage) => {
     const reqUrl = new URL(req.url ?? "/", "http://localhost");
@@ -544,5 +544,5 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     });
   });
 
-  logger.info("Gemini Live WebSocket relay attached at /ws/gemini-live");
+  logger.info("Gemini Live WebSocket relay attached at /api/ws/gemini-live");
 }

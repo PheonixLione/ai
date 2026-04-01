@@ -37,7 +37,7 @@ const SCENARIOS: Scenario[] = [
   },
 ];
 
-const WS_PATH = "/ws/gemini-live";
+const WS_PATH = "/api/ws/gemini-live";
 
 function getApiBase(): string {
   return `${window.location.protocol}//${window.location.host}`;
