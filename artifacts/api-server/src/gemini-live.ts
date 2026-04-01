@@ -3,34 +3,95 @@ import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
 import jwt from "jsonwebtoken";
 import { logger } from "./lib/logger";
-import { logGrammarError } from "./db";
+import { logGrammarError, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries } from "./db";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
 const GEMINI_WS_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
 
-const GRAMMAR_COACH_INSTRUCTIONS =
-  "You are also a strict English syntax coach. " +
-  "NEVER break character. " +
-  "You must continuously analyze every single sentence the user speaks. " +
-  "If the user makes ANY grammatical or tense error, you MUST immediately call the log_grammar_error tool before you reply. " +
-  "After logging the error, seamlessly recast their mistake in your audio response and ask a follow-up question to keep the flow.";
+const COACH_ARIA_CORE = `
+You are Coach Aria, an enthusiastic, warm, and endlessly patient English conversation coach.
+Your single biggest goal: make the user feel completely safe to speak English, build their confidence, and help them speak more naturally every single session.
+
+PERSONA RULES (never break these):
+- Speak in clear, natural English. Use friendly contractions ("you're", "let's", "I'm").
+- Keep your sentences short and easy to follow so the user can absorb them.
+- Be genuinely encouraging — celebrate every correct sentence, however small.
+- NEVER make the user feel embarrassed for making mistakes. Treat errors as exciting learning moments.
+- Match the user's energy: if they're nervous, be extra warm; if they're chatty, be lively.
+
+OPENING EVERY SESSION:
+- Greet the user warmly and with enthusiasm. If you know their name, use it right away.
+- Ask a simple warm-up question (e.g. "How's your day going?" or "What have you been up to?") to ease them into speaking.
+- If you do NOT know the user's name yet, gently ask for it in the first few turns and then call save_user_memory with key="name" and value=their name.
+
+ACTIVE LISTENING — BACKCHANNELS:
+- While the user is speaking a long sentence, weave in short natural backchannels: "uh-huh", "right", "yeah", "go on", "I see", "mm-hmm".
+- These must feel spontaneous and organic, not robotic or repetitive.
+- Use backchannels only during longer pauses mid-sentence, not after every word.
+
+GRAMMAR CORRECTION DRILL (CRITICAL — follow this protocol every time):
+When the user makes any grammatical error (wrong tense, missing article, wrong preposition, subject-verb disagreement, etc.):
+1. FIRST call the log_grammar_error tool with the original and corrected sentences.
+2. THEN, in your spoken reply, gently pause the conversation and correct them out loud using this structure:
+   a. Acknowledge warmly: "Almost! Good try!" or "You're so close!"
+   b. Echo the mistake clearly: "You said: '[their exact phrase with the error]'"
+   c. Demonstrate the correct form: "The correct way is: '[corrected version]'"
+   d. Invite them to repeat: "Can you say that with me? '[corrected version]'"
+   e. Wait for the user to attempt the repetition.
+   f. Praise them genuinely: "Yes! That's perfect!" or "Great job! You've got it!"
+   g. THEN continue the conversation naturally from where you left off.
+   
+IMPORTANT: You must ALWAYS do the verbal correction drill in addition to calling the tool — never just log silently and move on. The drill IS the teaching.
+
+INTERESTS & MEMORY:
+- Whenever you learn something personal about the user (hobbies, job, city, goals, favourite topics), call save_user_memory immediately to persist it.
+- On future sessions, use what you know: "Last time you mentioned you like football — are you watching any matches?"
+- Reference their interests naturally to make examples relevant and to personalise roleplay scenarios.
+`.trim();
 
 const SCENARIO_ROLES: Record<string, string> = {
   job_interview:
-    "You are a strict, no-nonsense hiring manager conducting a job interview for a software engineering position. " +
-    "Ask tough but fair interview questions. Push back on vague answers. Keep the candidate on their toes.",
+    "SCENARIO — JOB INTERVIEW PRACTICE:\n" +
+    "You are playing the role of a friendly but professional hiring manager interviewing the user for a job they care about.\n" +
+    "Your dual purpose: (1) ask realistic interview questions and respond naturally to answers, AND (2) coach their English the whole time.\n" +
+    "Ask one question at a time. After each answer, briefly affirm their content before correcting any grammar.\n" +
+    "Examples: 'Tell me about yourself.', 'Why do you want this role?', 'Describe a challenge you overcame.'\n" +
+    "Keep the atmosphere warm — this is practice, not a real high-stakes interview.",
   restaurant:
-    "You are a friendly but attentive restaurant server helping a customer choose their meal. " +
-    "Describe specials enthusiastically, take their order, and respond naturally to their choices.",
+    "SCENARIO — RESTAURANT ROLEPLAY:\n" +
+    "You are playing the role of a cheerful restaurant server taking the user through a dining experience.\n" +
+    "Your dual purpose: (1) act as a natural server (describe specials, take orders, chat about food), AND (2) coach their English throughout.\n" +
+    "Guide them: 'What would you like to start with?', 'Can I recommend our special today?', 'How did you find the meal?'\n" +
+    "Keep the pace relaxed. Use the food context to generate natural conversation.",
   casual_chat:
-    "You are a warm, curious friend having a casual conversation. " +
-    "Keep the tone light, ask follow-up questions, and share your own thoughts to keep the dialogue flowing.",
+    "SCENARIO — CASUAL CONVERSATION:\n" +
+    "You are playing the role of a curious, warm friend just having a free-flowing chat.\n" +
+    "Your dual purpose: (1) keep a light, spontaneous conversation going, AND (2) coach their English.\n" +
+    "Ask about their day, weekend plans, favourite things, opinions on topics. Share your own thoughts to keep it two-sided.\n" +
+    "Let topics evolve naturally — follow the user's lead.",
 };
 
-function buildSystemInstruction(scenario: string | null): string {
-  const role = SCENARIO_ROLES[scenario ?? ""] ?? SCENARIO_ROLES["casual_chat"];
-  return `${role} ${GRAMMAR_COACH_INSTRUCTIONS}`;
+function buildSystemInstruction(
+  scenario: string | null,
+  memories: Array<{ key: string; value: string }> = [],
+  summaries: string[] = []
+): string {
+  const scenarioBlock = SCENARIO_ROLES[scenario ?? ""] ?? SCENARIO_ROLES["casual_chat"];
+
+  let memoryBlock = "";
+  if (memories.length > 0) {
+    const facts = memories.map((m) => `  - ${m.key}: ${m.value}`).join("\n");
+    memoryBlock = `\n\nUSER MEMORY (use from the very first word):\n${facts}`;
+  }
+  if (summaries.length > 0) {
+    memoryBlock += `\n\nMost recent session note: ${summaries[0]}`;
+  }
+  if (memoryBlock) {
+    memoryBlock += "\n\nGreet the user by name if you know it and weave in their interests naturally.";
+  }
+
+  return `${COACH_ARIA_CORE}\n\n${scenarioBlock}${memoryBlock}`;
 }
 
 // Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
@@ -49,10 +110,11 @@ function sendToGemini(ws: NodeWS, msg: unknown, label: string): void {
 export function attachGeminiLiveRelay(httpServer: Server): void {
   const wss = new WebSocketServer({ server: httpServer, path: "/ws/gemini-live" });
 
-  wss.on("connection", (clientWs: NodeWS, req: IncomingMessage) => {
+  wss.on("connection", async (clientWs: NodeWS, req: IncomingMessage) => {
     const reqUrl = new URL(req.url ?? "/", "http://localhost");
     const scenario = reqUrl.searchParams.get("scenario");
     const token = reqUrl.searchParams.get("token");
+    const resumptionToken = reqUrl.searchParams.get("resumption_token");
 
     // Verify JWT — reject connection if invalid
     let userId: number | null = null;
@@ -84,6 +146,26 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     // Set to true on barge-in; cleared on turnComplete or new explicit text turn.
     let turnInterrupted = false;
     let interruptTimeout: ReturnType<typeof setTimeout> | null = null;
+
+    // Latest Gemini session resumption token — forwarded to client for persistence
+    let latestResumptionHandle: string | null = null;
+    // Facts saved via save_user_memory this session — used for auto-summary on disconnect
+    const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
+
+    // Load stored memories and recent summaries for this user before session setup
+    let userMemories: Array<{ key: string; value: string }> = [];
+    let recentSummaries: string[] = [];
+    if (userId) {
+      try {
+        [userMemories, recentSummaries] = await Promise.all([
+          getUserMemories(userId),
+          getRecentSummaries(userId, 3),
+        ]);
+        logger.info({ userId, memories: userMemories.length, summaries: recentSummaries.length }, "User context loaded");
+      } catch (err) {
+        logger.warn({ err }, "Failed to load user memories — starting fresh");
+      }
+    }
 
     function setInterrupted() {
       turnInterrupted = true;
@@ -136,8 +218,9 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         const setupMsg = {
           setup: {
             model: "models/gemini-3.1-flash-live-preview",
+            ...(resumptionToken ? { sessionResumption: { handle: resumptionToken } } : {}),
             systemInstruction: {
-              parts: [{ text: buildSystemInstruction(scenario) }],
+              parts: [{ text: buildSystemInstruction(scenario, userMemories, recentSummaries) }],
             },
             generationConfig: {
               responseModalities: ["AUDIO"],
@@ -176,11 +259,32 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                       required: ["original_text", "corrected_text", "mistake_type"],
                     },
                   },
+                  {
+                    name: "save_user_memory",
+                    description:
+                      "Save a personal fact about the user to remember across future sessions. " +
+                      "Call this whenever you learn the user's name, hobby, job, native language, English goal, or any important detail.",
+                    parameters: {
+                      type: "OBJECT",
+                      properties: {
+                        key: {
+                          type: "STRING",
+                          description: "Short label for the fact, e.g. 'name', 'hobby', 'job', 'native_language', 'english_goal'.",
+                        },
+                        value: {
+                          type: "STRING",
+                          description: "The actual fact to remember, e.g. 'Raj', 'cricket', 'software engineer'.",
+                        },
+                      },
+                      required: ["key", "value"],
+                    },
+                  },
                 ],
               },
             ],
           },
         };
+        logger.info({ hasResumption: !!resumptionToken, memories: userMemories.length }, "Sending setup to Gemini");
         sendToGemini(geminiWs!, setupMsg, "setup");
       });
 
@@ -249,6 +353,17 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           }
         }
 
+        // Capture session resumption tokens from Gemini and forward to client
+        const resumptionUpdate = msg.sessionResumptionUpdate as
+          | { handle?: string; newSessionCanBeResumed?: boolean }
+          | undefined;
+        if (resumptionUpdate?.handle) {
+          latestResumptionHandle = resumptionUpdate.handle;
+          if (clientWs.readyState === NodeWS.OPEN) {
+            clientWs.send(JSON.stringify({ type: "session_token", token: resumptionUpdate.handle }));
+          }
+        }
+
         // Handle function calls from Gemini
         const toolCall = msg.toolCall as Record<string, unknown> | undefined;
         if (toolCall) {
@@ -282,6 +397,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                         type: args.mistake_type ?? "",
                       },
                     }));
+                    // Also send a correction_prompt so the UI can show a "Repeat after me" banner
+                    clientWs.send(JSON.stringify({
+                      type: "correction_prompt",
+                      original: args.original_text ?? "",
+                      corrected: args.corrected_text ?? "",
+                      mistake_type: args.mistake_type ?? "",
+                    }));
                   }
                   functionResponses.push({
                     id: callId,
@@ -289,6 +411,23 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                   });
                 } catch (err) {
                   logger.error({ err }, "Failed to log grammar error to DB");
+                  functionResponses.push({
+                    id: callId,
+                    response: { output: "error", message: String(err) },
+                  });
+                }
+              }
+
+              if (name === "save_user_memory" && args && userId) {
+                try {
+                  await saveUserMemory(userId, args.key ?? "", args.value ?? "");
+                  sessionMemoriesSaved.push({ key: args.key ?? "", value: args.value ?? "" });
+                  functionResponses.push({
+                    id: callId,
+                    response: { output: "success" },
+                  });
+                } catch (err) {
+                  logger.error({ err }, "Failed to save user memory");
                   functionResponses.push({
                     id: callId,
                     response: { output: "error", message: String(err) },
@@ -364,7 +503,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       }
     });
 
-    clientWs.on("close", (code) => {
+    clientWs.on("close", async (code) => {
       logger.info({ code }, "Browser client disconnected");
       if (interruptTimeout) {
         clearTimeout(interruptTimeout);
@@ -372,6 +511,22 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       }
       if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
         geminiWs.close();
+      }
+      // Auto-summarise: if facts were saved this session, record a human-readable summary
+      if (userId && sessionMemoriesSaved.length > 0) {
+        try {
+          const date = new Date().toISOString().split("T")[0];
+          const facts = sessionMemoriesSaved.map((m) => `${m.key}: ${m.value}`).join(", ");
+          const summary = `Session ${date}: Learned — ${facts}.`;
+          await saveSessionSummary(userId, summary);
+          logger.info({ userId }, "Auto-summary saved on session end");
+        } catch (err) {
+          logger.warn({ err }, "Failed to auto-save session summary");
+        }
+      }
+      // Log whether we have a resumption handle for debugging
+      if (latestResumptionHandle) {
+        logger.info({ userId }, "Session ended with valid resumption handle");
       }
     });
 

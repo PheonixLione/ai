@@ -45,7 +45,11 @@ function getApiBase(): string {
 
 function getWsUrl(scenario: string, token: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}${WS_PATH}?scenario=${encodeURIComponent(scenario)}&token=${encodeURIComponent(token)}`;
+  const username = localStorage.getItem("auth_username") ?? "";
+  const resumptionToken = username ? localStorage.getItem(`session_token_${username}`) : null;
+  const params = new URLSearchParams({ scenario, token });
+  if (resumptionToken) params.set("resumption_token", resumptionToken);
+  return `${proto}//${window.location.host}${WS_PATH}?${params.toString()}`;
 }
 
 function downsampleBuffer(buffer: Float32Array, inputSampleRate: number, outputSampleRate: number): Float32Array {
@@ -259,6 +263,7 @@ export default function App() {
   const [micVolume, setMicVolume] = useState(0);
   const [corrections, setCorrections] = useState<Correction[]>([]);
   const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
+  const [correctionPrompt, setCorrectionPrompt] = useState<{ original: string; corrected: string } | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -284,8 +289,10 @@ export default function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
+    const username = localStorage.getItem("auth_username");
     localStorage.removeItem("auth_token");
     localStorage.removeItem("auth_username");
+    if (username) localStorage.removeItem(`session_token_${username}`);
     setToken(null);
     setAuthUsername(null);
     setScreen("auth");
@@ -389,6 +396,7 @@ export default function App() {
 
     setMicVolume(0);
     setCorrections([]);
+    setCorrectionPrompt(null);
     if (showError) {
       setSessionState("error");
       setStatusText(showError.message);
@@ -414,6 +422,7 @@ export default function App() {
       } else if (type === "audio") {
         enqueueAiAudio(msg.data as string, msg.mimeType as string | undefined);
       } else if (type === "turnComplete") {
+        setCorrectionPrompt(null);
         if (activeSourcesRef.current.size === 0) {
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
@@ -433,6 +442,17 @@ export default function App() {
             mistakeType: data.type,
           };
           setCorrections((prev) => [newCorrection, ...prev]);
+        }
+      } else if (type === "correction_prompt") {
+        setCorrectionPrompt({
+          original: msg.original as string ?? "",
+          corrected: msg.corrected as string ?? "",
+        });
+      } else if (type === "session_token") {
+        const sessionToken = msg.token as string | undefined;
+        const username = localStorage.getItem("auth_username");
+        if (sessionToken && username) {
+          localStorage.setItem(`session_token_${username}`, sessionToken);
         }
       } else if (type === "error") {
         stopSession({ message: `Error: ${msg.message as string}` });
@@ -776,6 +796,14 @@ export default function App() {
               </span>
             )}
           </div>
+
+          {correctionPrompt && (
+            <div className="mx-3 mt-3 px-4 py-3 rounded-xl bg-amber-500/15 border border-amber-400/40 animate-fade-slide-in">
+              <p className="text-amber-300 text-xs font-semibold uppercase tracking-wide mb-1.5">Repeat after me</p>
+              <p className="text-white text-sm font-medium leading-snug">"{correctionPrompt.corrected}"</p>
+              <p className="text-amber-400/60 text-xs mt-1 line-through leading-snug">"{correctionPrompt.original}"</p>
+            </div>
+          )}
 
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
             {corrections.length === 0 ? (
