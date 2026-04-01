@@ -296,9 +296,10 @@ export default function App() {
   }, []);
 
   const stopAiAudio = useCallback(() => {
-    if (masterGainRef.current) {
+    if (masterGainRef.current && audioCtxRef.current) {
+      const now = audioCtxRef.current.currentTime;
       masterGainRef.current.gain.cancelScheduledValues(0);
-      masterGainRef.current.gain.setValueAtTime(0, 0);
+      masterGainRef.current.gain.setValueAtTime(0, now);
     }
     activeSourcesRef.current.forEach((src) => {
       try { src.stop(); } catch {}
@@ -310,16 +311,23 @@ export default function App() {
   }, []);
 
   const enqueueAiAudio = useCallback(
-    (base64Data: string) => {
+    (base64Data: string, mimeType?: string) => {
       if (!audioCtxRef.current || !masterGainRef.current) return;
+
+      // Resume in case Chrome auto-suspended the AudioContext while idle
+      audioCtxRef.current.resume();
 
       const float32Data = decodeGeminiAudio(base64Data);
 
-      // Buffer at exact Gemini output rate (16 kHz PCM)
-      const buffer = audioCtxRef.current.createBuffer(1, float32Data.length, 16000);
+      // Parse the actual sample rate Gemini reports (typically 24000 for Live API)
+      const rateMatch = mimeType?.match(/rate=(\d+)/);
+      const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+
+      const buffer = audioCtxRef.current.createBuffer(1, float32Data.length, sampleRate);
       buffer.getChannelData(0).set(float32Data);
 
-      masterGainRef.current.gain.setValueAtTime(1, 0);
+      // Schedule gain at currentTime so it always overrides any prior stopAiAudio event
+      masterGainRef.current.gain.setValueAtTime(1, audioCtxRef.current.currentTime);
 
       // Only reset the playhead when we have genuinely fallen behind currentTime —
       // never bump mid-stream chunks forward (that creates per-chunk gaps)
@@ -405,7 +413,7 @@ export default function App() {
         setSessionState("listening");
         setStatusText("Listening...");
       } else if (type === "audio") {
-        enqueueAiAudio(msg.data as string);
+        enqueueAiAudio(msg.data as string, msg.mimeType as string | undefined);
       } else if (type === "turnComplete") {
         if (activeSourcesRef.current.size === 0) {
           isAiSpeakingRef.current = false;
@@ -478,9 +486,9 @@ export default function App() {
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
-      // Fix 3: 7-second timeout — if Gemini hasn't confirmed setup, bail out
+      // 7-second timeout — fires only if Gemini never sends setupComplete (ready).
+      // Cleared in handleMessage on "ready", so this only kills genuinely hung connections.
       connTimeoutRef.current = setTimeout(() => {
-        if (wsRef.current && wsRef.current.readyState !== WebSocket.OPEN) return;
         wsRef.current?.close();
         stopSession({ message: "Connection timed out. Please try again." });
       }, 7000);
