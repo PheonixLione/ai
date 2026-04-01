@@ -183,6 +183,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           return;
         }
 
+        // Log every Gemini message type so we can trace the full conversation flow
+        const topLevelKeys = Object.keys(msg);
+        logger.info({ keys: topLevelKeys }, "← Gemini message");
+
         if (msg.setupComplete && !sessionReady) {
           sessionReady = true;
           logger.info("setupComplete received — session ready");

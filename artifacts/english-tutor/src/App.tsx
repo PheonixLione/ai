@@ -276,7 +276,6 @@ export default function App() {
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
   const connTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const noiseGateSilenceStartRef = useRef<number>(0);
 
   const handleAuth = useCallback((newToken: string, username: string) => {
     setToken(newToken);
@@ -507,32 +506,15 @@ export default function App() {
         }
       };
 
-      // Fix 1: Noise gate — only stream audio above 5% volume,
-      //         hold streaming for 400ms after volume drops to allow natural pauses
-      noiseGateSilenceStartRef.current = 0;
+      // Stream all audio continuously — Gemini's server-side VAD needs the trailing
+      // silence after speech to detect end-of-turn and generate a response.
+      // Dropping silent chunks breaks VAD and causes Gemini to never respond.
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
         const input = e.inputBuffer.getChannelData(0);
 
-        // Calculate RMS to decide gate state
-        let sumSq = 0;
-        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
-        const rms = Math.sqrt(sumSq / input.length);
-
-        const now = performance.now();
-        if (rms > 0.05) {
-          noiseGateSilenceStartRef.current = 0; // voice detected — reset silence clock
-        } else {
-          if (noiseGateSilenceStartRef.current === 0) {
-            noiseGateSilenceStartRef.current = now; // start silence clock
-          }
-          if (now - noiseGateSilenceStartRef.current > 400) {
-            return; // silent for >400ms — drop this chunk
-          }
-        }
-
-        // Fix 2 & 3: downsample native rate → 16000 Hz, then convert to Int16
+        // Downsample native rate → 16000 Hz, then convert to Int16
         const downsampled = downsampleBuffer(input, audioCtx.sampleRate, 16000);
         const int16Data = new Int16Array(downsampled.length);
         for (let i = 0; i < downsampled.length; i++) {
