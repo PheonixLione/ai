@@ -332,7 +332,7 @@ export default function App() {
       // never bump mid-stream chunks forward (that creates per-chunk gaps)
       const currentTime = audioCtxRef.current.currentTime;
       if (nextPlayTimeRef.current < currentTime) {
-        nextPlayTimeRef.current = currentTime + 0.1; // 100ms buffer to absorb first-chunk jitter
+        nextPlayTimeRef.current = currentTime + 0.25; // 250ms buffer to absorb first-chunk jitter burst
       }
 
       const source = audioCtxRef.current.createBufferSource();
@@ -457,6 +457,14 @@ export default function App() {
       await audioCtx.resume();
       audioCtxRef.current = audioCtx;
 
+      // Warm up the audio subsystem with a 10ms silent buffer so the first real AI
+      // audio chunk doesn't cause a click or pop from a cold audio engine start
+      const warmUpBuf = audioCtx.createBuffer(1, Math.ceil(audioCtx.sampleRate * 0.01), audioCtx.sampleRate);
+      const warmUpSrc = audioCtx.createBufferSource();
+      warmUpSrc.buffer = warmUpBuf;
+      warmUpSrc.connect(audioCtx.destination);
+      warmUpSrc.start();
+
       const masterGain = audioCtx.createGain();
       masterGain.gain.value = 1;
       masterGain.connect(audioCtx.destination);
@@ -526,6 +534,13 @@ export default function App() {
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
 
+      // Pre-compute speech-band bin indices once (speech lives in ~300-3000 Hz).
+      // Used to distinguish real barge-in from transient background noise.
+      const nyquist = audioCtx.sampleRate / 2;
+      const binHz = nyquist / analyser.frequencyBinCount;
+      const speechLowBin = Math.max(1, Math.floor(300 / binHz));
+      const speechHighBin = Math.min(analyser.frequencyBinCount - 1, Math.ceil(3000 / binHz));
+
       const updateVolume = () => {
         analyser.getByteFrequencyData(dataArray);
         const avg = dataArray.reduce((sum, v) => sum + v, 0) / dataArray.length;
@@ -536,14 +551,28 @@ export default function App() {
           if (normalized > 0.15) {
             if (bargeInSpeakStartRef.current === 0) {
               bargeInSpeakStartRef.current = performance.now();
-            } else if (performance.now() - bargeInSpeakStartRef.current >= 150) {
-              bargeInSpeakStartRef.current = 0;
-              stopAiAudio();
-              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                wsRef.current.send(JSON.stringify({ type: "interrupt" }));
+            } else if (performance.now() - bargeInSpeakStartRef.current >= 600) {
+              // Two-factor speech check:
+              // (a) sustained > 600ms above threshold ✓
+              // (b) energy is concentrated in the speech band (300-3000 Hz).
+              // Broadband noise (dogs, doors, sneezes) fails (b); human voice passes.
+              let speechEnergy = 0;
+              let totalEnergy = 0;
+              for (let i = 1; i < analyser.frequencyBinCount; i++) {
+                const v = dataArray[i];
+                totalEnergy += v;
+                if (i >= speechLowBin && i <= speechHighBin) speechEnergy += v;
               }
-              setSessionState("listening");
-              setStatusText("Listening...");
+              const speechRatio = totalEnergy > 0 ? speechEnergy / totalEnergy : 0;
+              if (speechRatio > 0.35) {
+                bargeInSpeakStartRef.current = 0;
+                stopAiAudio();
+                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                  wsRef.current.send(JSON.stringify({ type: "interrupt" }));
+                }
+                setSessionState("listening");
+                setStatusText("Listening...");
+              }
             }
           } else {
             bargeInSpeakStartRef.current = 0;

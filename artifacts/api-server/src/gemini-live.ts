@@ -142,6 +142,15 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             generationConfig: {
               responseModalities: ["AUDIO"],
             },
+            realtimeInputConfig: {
+              automaticActivityDetection: {
+                disabled: false,
+                startOfSpeechSensitivity: "START_OF_SPEECH_SENSITIVITY_HIGH",
+                endOfSpeechSensitivity: "END_OF_SPEECH_SENSITIVITY_HIGH",
+                prefixPaddingMs: 200,
+                silenceDurationMs: 800,
+              },
+            },
             tools: [
               {
                 functionDeclarations: [
