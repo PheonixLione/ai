@@ -85,7 +85,8 @@ function buildSystemInstruction(
     memoryBlock = `\n\nUSER MEMORY (use from the very first word):\n${facts}`;
   }
   if (summaries.length > 0) {
-    memoryBlock += `\n\nMost recent session note: ${summaries[0]}`;
+    const summaryLines = summaries.map((s, i) => `  ${i + 1}. ${s}`).join("\n");
+    memoryBlock += `\n\nRecent session notes (newest first):\n${summaryLines}`;
   }
   if (memoryBlock) {
     memoryBlock += "\n\nGreet the user by name if you know it and weave in their interests naturally.";
@@ -314,7 +315,12 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           }
 
           if (clientWs.readyState === NodeWS.OPEN) {
-            clientWs.send(JSON.stringify({ type: "ready", userId: userId ?? null }));
+            clientWs.send(JSON.stringify({
+              type: "ready",
+              userId: userId ?? null,
+              // Echo the resumption token supplied by client (latest from prior session)
+              session_token: resumptionToken ?? null,
+            }));
           }
           return;
         }
