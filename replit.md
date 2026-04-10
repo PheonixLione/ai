@@ -54,7 +54,7 @@ The main app is a single-page voice tutor at `artifacts/english-tutor` (served a
 
 ### Key Design Decisions
 - **1008 Error Fix**: Setup message does NOT include `system_instruction`. Tutor instructions are sent as the first `clientContent` text message after `setupComplete` is received.
-- **Push-to-Talk (PTT)**: User holds a button (or spacebar on desktop) to speak. Press interrupts AI audio and starts streaming mic audio. Release sends `end_of_turn` → backend sends `activityEnd` to Gemini. Mic audio is only streamed while PTT is held. No automatic voice-based barge-in.
+- **Push-to-Talk (PTT)**: User holds a button (or spacebar on desktop) to speak. Press sends `activityStart` to Gemini (interrupts AI if speaking) and starts streaming mic audio. Release sends `activityEnd` to Gemini. Gemini's automatic VAD is disabled (`automaticActivityDetection.disabled: true`) — turn-taking is fully manual. After setup, a text turn triggers the AI greeting.
 - **WebSocket Routing**: `/ws` path is proxied to the API server (configured in artifact.toml).
 
 ### Environment Variables

@@ -228,9 +228,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             },
             realtimeInputConfig: {
               automaticActivityDetection: {
-                disabled: false,
-                prefixPaddingMs: 200,
-                silenceDurationMs: 800,
+                disabled: true,
               },
             },
             tools: [
@@ -308,7 +306,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             audioBuffer = [];
           }
 
-          sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "initial-activity-end");
+          const greetingTrigger = {
+            clientContent: {
+              turns: [{ role: "user", parts: [{ text: "Hello, I'm ready to start." }] }],
+              turnComplete: true,
+            },
+          };
+          sendToGemini(geminiWs, greetingTrigger, "greeting-trigger");
 
           if (clientWs.readyState === NodeWS.OPEN) {
             clientWs.send(JSON.stringify({
@@ -491,6 +495,9 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           if (aiSpeaking) {
             aiSpeaking = false;
             setInterrupted();
+          }
+          if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
+            sendToGemini(geminiWs, { realtimeInput: { activityStart: {} } }, "activity-start");
           }
         } else if (msg.type === "end_of_turn") {
           clearInterrupted("end_of_turn");
