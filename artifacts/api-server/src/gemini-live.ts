@@ -228,9 +228,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             },
             realtimeInputConfig: {
               automaticActivityDetection: {
-                disabled: false,
-                prefixPaddingMs: 200,
-                silenceDurationMs: 800,
+                disabled: true,
               },
             },
             tools: [
@@ -303,24 +301,31 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           sessionReady = true;
           logger.info("setupComplete received — session ready");
 
+          // Discard any audio that arrived before setupComplete — it was sent
+          // outside an activityStart/End window and would confuse Gemini.
           if (audioBuffer.length > 0) {
-            logger.info({ chunks: audioBuffer.length }, "Discarding pre-setup buffered audio (PTT mode)");
+            logger.info({ chunks: audioBuffer.length }, "Discarding pre-setup buffered audio");
             audioBuffer = [];
           }
 
-          const silenceSamples = 16000;
-          const silenceBuf = Buffer.alloc(silenceSamples * 2, 0);
-          const silenceB64 = silenceBuf.toString("base64");
-          sendToGemini(geminiWs, {
-            realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: silenceB64 } },
-          }, "greeting-silence");
-          sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "greeting-end-turn");
+          // Trigger the initial AI greeting by simulating a brief user turn.
+          // Gemini Live with audio-only responses won't speak until it receives
+          // a user turn via activityStart -> audio -> activityEnd.
+          logger.info("Sending greeting trigger (activityStart + audio + activityEnd)");
+          sendToGemini(geminiWs!, { realtimeInput: { activityStart: {} } }, "greeting-activityStart");
+          const triggerBuf = Buffer.alloc(3200, 0); // 100ms silence at 16kHz 16-bit
+          for (let i = 0; i < 1600; i++) {
+            triggerBuf.writeInt16LE(Math.floor((Math.random() - 0.5) * 500), i * 2);
+          }
+          sendToGemini(geminiWs!, {
+            realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: triggerBuf.toString("base64") } },
+          }, "greeting-audio");
+          sendToGemini(geminiWs!, { realtimeInput: { activityEnd: {} } }, "greeting-activityEnd");
 
           if (clientWs.readyState === NodeWS.OPEN) {
             clientWs.send(JSON.stringify({
               type: "ready",
               userId: userId ?? null,
-              // Echo the resumption token supplied by client (latest from prior session)
               session_token: resumptionToken ?? null,
             }));
           }
@@ -497,6 +502,17 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           if (aiSpeaking) {
             aiSpeaking = false;
             setInterrupted();
+          }
+        } else if (msg.type === "activityStart") {
+          if (!sessionReady) return;
+          clearInterrupted("activityStart");
+          if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
+            sendToGemini(geminiWs, { realtimeInput: { activityStart: {} } }, "activity-start");
+          }
+        } else if (msg.type === "activityEnd") {
+          if (!sessionReady) return;
+          if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
+            sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "activity-end");
           }
         } else if (msg.type === "end_of_turn") {
           clearInterrupted("end_of_turn");

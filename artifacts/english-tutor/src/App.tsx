@@ -265,7 +265,6 @@ export default function App() {
   const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
   const [correctionPrompt, setCorrectionPrompt] = useState<{ original: string; corrected: string } | null>(null);
   const [showMobileFeedback, setShowMobileFeedback] = useState(false);
-  const [pttHeld, setPttHeld] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -278,7 +277,6 @@ export default function App() {
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const turnCompleteReceivedRef = useRef(false);
   const isAiSpeakingRef = useRef(false);
-  const pttActiveRef = useRef(false);
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
@@ -358,7 +356,7 @@ export default function App() {
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
             setSessionState("listening");
-            setStatusText("Hold the button to speak");
+            setStatusText("Speak naturally — pause when done");
           }
         }
       };
@@ -398,12 +396,10 @@ export default function App() {
     if (audioCtxRef.current) { audioCtxRef.current.close(); audioCtxRef.current = null; }
     if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
 
-    pttActiveRef.current = false;
     setMicVolume(0);
     setCorrections([]);
     setCorrectionPrompt(null);
     setShowMobileFeedback(false);
-    setPttHeld(false);
     if (showError) {
       setSessionState("error");
       setStatusText(showError.message);
@@ -413,28 +409,16 @@ export default function App() {
     }
   }, [stopAiAudio]);
 
-  const pttPress = useCallback(() => {
-    if (!sessionActiveRef.current || pttActiveRef.current) return;
-    pttActiveRef.current = true;
-    setPttHeld(true);
+  const interruptAi = useCallback(() => {
+    if (!sessionActiveRef.current) return;
+    if (!isAiSpeakingRef.current) return;
     stopAiAudio();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "interrupt" }));
     }
     setSessionState("listening");
-    setStatusText("Listening... release to send");
+    setStatusText("Speak now...");
   }, [stopAiAudio]);
-
-  const pttRelease = useCallback(() => {
-    if (!pttActiveRef.current) return;
-    pttActiveRef.current = false;
-    setPttHeld(false);
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "end_of_turn" }));
-    }
-    setSessionState("ai-speaking");
-    setStatusText("AI is thinking...");
-  }, []);
 
   const handleMessage = useCallback(
     (event: MessageEvent) => {
@@ -462,7 +446,7 @@ export default function App() {
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
             setSessionState("listening");
-            setStatusText("Hold the button to speak");
+            setStatusText("Speak naturally — pause when done");
           }
         } else {
           turnCompleteReceivedRef.current = true;
@@ -569,12 +553,35 @@ export default function App() {
         }
       };
 
-      
+      let isSpeaking = false;
+      let silenceFrames = 0;
+      const SPEECH_THRESHOLD = 0.015;
+      const SILENCE_FRAMES_END = 15; // ~750ms at 50ms/frame
+
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-        if (!pttActiveRef.current) return;
 
         const input = e.inputBuffer.getChannelData(0);
+
+        // Compute RMS for client-side VAD
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+        const rms = Math.sqrt(sumSq / input.length);
+
+        if (rms > SPEECH_THRESHOLD) {
+          silenceFrames = 0;
+          if (!isSpeaking) {
+            isSpeaking = true;
+            wsRef.current.send(JSON.stringify({ type: "activityStart" }));
+          }
+        } else if (isSpeaking) {
+          silenceFrames++;
+          if (silenceFrames >= SILENCE_FRAMES_END) {
+            isSpeaking = false;
+            silenceFrames = 0;
+            wsRef.current.send(JSON.stringify({ type: "activityEnd" }));
+          }
+        }
 
         const downsampled = downsampleBuffer(input, audioCtx.sampleRate, 16000);
         const int16Data = new Int16Array(downsampled.length);
@@ -612,22 +619,14 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === "Space" && !e.repeat && sessionActiveRef.current) {
         e.preventDefault();
-        pttPress();
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === "Space" && sessionActiveRef.current) {
-        e.preventDefault();
-        pttRelease();
+        interruptAi();
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
     };
-  }, [pttPress, pttRelease]);
+  }, [interruptAi]);
 
   // ── Auth screen ──
   if (screen === "auth") {
@@ -828,26 +827,23 @@ export default function App() {
 
         {isActive && (
           <div className="flex flex-col items-center gap-3">
-            <button
-              onMouseDown={pttPress}
-              onMouseUp={pttRelease}
-              onMouseLeave={() => { if (pttActiveRef.current) pttRelease(); }}
-              onTouchStart={(e) => { e.preventDefault(); pttPress(); }}
-              onTouchEnd={(e) => { e.preventDefault(); pttRelease(); }}
-              className={`w-20 h-20 md:w-24 md:h-24 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none ${
-                pttHeld
-                  ? "bg-emerald-500 ring-emerald-400 scale-110 shadow-emerald-500/40"
-                  : "bg-indigo-600 hover:bg-indigo-500 ring-indigo-400"
-              }`}
-            >
-              <svg className="w-8 h-8 md:w-10 md:h-10 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-              </svg>
-            </button>
+            {sessionState === "ai-speaking" && (
+              <button
+                onClick={interruptAi}
+                onTouchEnd={(e) => { e.preventDefault(); interruptAi(); }}
+                className="w-16 h-16 md:w-20 md:h-20 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none bg-rose-600 hover:bg-rose-500 ring-rose-400"
+              >
+                <svg className="w-7 h-7 md:w-8 md:h-8 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
+                </svg>
+              </button>
+            )}
             <p className="text-xs text-indigo-300/70 select-none">
-              {pttHeld ? "Release to send" : "Hold to talk"}
+              {sessionState === "ai-speaking" ? "Tap to interrupt" : sessionState === "listening" ? "Speak naturally — pause when done" : "Connecting..."}
             </p>
-            <p className="hidden md:block text-xs text-indigo-400/50 select-none">Hold Space to talk</p>
+            {sessionState === "ai-speaking" && (
+              <p className="hidden md:block text-xs text-indigo-400/50 select-none">Press Space to interrupt</p>
+            )}
             <button onClick={() => stopSession()}
               className="px-8 py-4 md:py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900 min-h-[48px]">
               End Session

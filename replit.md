@@ -53,8 +53,10 @@ The main app is a single-page voice tutor at `artifacts/english-tutor` (served a
 - Browser decodes and plays via Web Audio API
 
 ### Key Design Decisions
-- **1008 Error Fix**: Setup message does NOT include `system_instruction`. Tutor instructions are sent as the first `clientContent` text message after `setupComplete` is received.
-- **Push-to-Talk (PTT)**: User holds a button (or spacebar on desktop) to speak. Press sends `activityStart` to Gemini (interrupts AI if speaking) and starts streaming mic audio. Release sends `activityEnd` to Gemini. Gemini's automatic VAD is disabled (`automaticActivityDetection.disabled: true`) — turn-taking is fully manual. After setup, a text turn triggers the AI greeting.
+- **Manual VAD with client-side speech detection**: Gemini's automatic VAD is disabled (`automaticActivityDetection.disabled: true`). The frontend computes RMS audio volume and sends `activityStart`/`activityEnd` signals when speech onset/offset is detected (threshold: 0.015 RMS, 750ms silence for end-of-speech).
+- **Greeting trigger**: After `setupComplete`, the backend sends a synthetic `activityStart` → brief noise audio → `activityEnd` to Gemini, triggering the AI greeting from the system instruction.
+- **Interrupt button**: During AI speech, a red "Interrupt" button appears (or press Space on desktop). Tapping sends an `interrupt` message to stop AI audio mid-sentence.
+- **Continuous audio streaming**: Browser mic audio streams continuously to Gemini. Audio is NOT gated — Gemini receives all audio regardless of UI state. Turn-taking is managed by activityStart/activityEnd signals.
 - **WebSocket Routing**: `/ws` path is proxied to the API server (configured in artifact.toml).
 
 ### Environment Variables
@@ -94,7 +96,8 @@ React + Vite + Tailwind single-page app for the AI English Tutor.
 - Entry: `src/App.tsx` — all app logic self-contained
 - Mic capture: AudioContext at 16kHz + ScriptProcessor → binary PCM → WebSocket
 - Playback: base64 PCM from WS → Float32Array → AudioBuffer → AudioBufferSource
-- Push-to-Talk: hold button or spacebar to stream mic audio; release sends end-of-turn
+- Client-side VAD: RMS-based speech detection sends activityStart/activityEnd to backend
+- Interrupt: red button (or Space key) sends interrupt message to stop AI mid-sentence
 - Visualizer: pulsing circle + expanding rings driven by mic volume / AI state (only during active sessions)
 
 ### `lib/db` (`@workspace/db`)
