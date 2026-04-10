@@ -265,6 +265,7 @@ export default function App() {
   const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
   const [correctionPrompt, setCorrectionPrompt] = useState<{ original: string; corrected: string } | null>(null);
   const [showMobileFeedback, setShowMobileFeedback] = useState(false);
+  const [pttHeld, setPttHeld] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -277,7 +278,7 @@ export default function App() {
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const turnCompleteReceivedRef = useRef(false);
   const isAiSpeakingRef = useRef(false);
-  const bargeInSpeakStartRef = useRef<number>(0);
+  const pttActiveRef = useRef(false);
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
@@ -397,10 +398,12 @@ export default function App() {
     if (audioCtxRef.current) { audioCtxRef.current.close(); audioCtxRef.current = null; }
     if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
 
+    pttActiveRef.current = false;
     setMicVolume(0);
     setCorrections([]);
     setCorrectionPrompt(null);
     setShowMobileFeedback(false);
+    setPttHeld(false);
     if (showError) {
       setSessionState("error");
       setStatusText(showError.message);
@@ -409,6 +412,29 @@ export default function App() {
       setStatusText("Press 'Start Training' to begin");
     }
   }, [stopAiAudio]);
+
+  const pttPress = useCallback(() => {
+    if (!sessionActiveRef.current || pttActiveRef.current) return;
+    pttActiveRef.current = true;
+    setPttHeld(true);
+    stopAiAudio();
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "interrupt" }));
+    }
+    setSessionState("listening");
+    setStatusText("Listening...");
+  }, [stopAiAudio]);
+
+  const pttRelease = useCallback(() => {
+    if (!pttActiveRef.current) return;
+    pttActiveRef.current = false;
+    setPttHeld(false);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "end_of_turn" }));
+    }
+    setSessionState("ai-speaking");
+    setStatusText("AI is thinking...");
+  }, []);
 
   const handleMessage = useCallback(
     (event: MessageEvent) => {
@@ -543,15 +569,13 @@ export default function App() {
         }
       };
 
-      // Stream all audio continuously — Gemini's server-side VAD needs the trailing
-      // silence after speech to detect end-of-turn and generate a response.
-      // Dropping silent chunks breaks VAD and causes Gemini to never respond.
+      
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+        if (!pttActiveRef.current) return;
 
         const input = e.inputBuffer.getChannelData(0);
 
-        // Downsample native rate → 16000 Hz, then convert to Int16
         const downsampled = downsampleBuffer(input, audioCtx.sampleRate, 16000);
         const int16Data = new Int16Array(downsampled.length);
         for (let i = 0; i < downsampled.length; i++) {
@@ -563,53 +587,11 @@ export default function App() {
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
 
-      // Pre-compute speech-band bin indices once (speech lives in ~300-3000 Hz).
-      // Used to distinguish real barge-in from transient background noise.
-      const nyquist = audioCtx.sampleRate / 2;
-      const binHz = nyquist / analyser.frequencyBinCount;
-      const speechLowBin = Math.max(1, Math.floor(300 / binHz));
-      const speechHighBin = Math.min(analyser.frequencyBinCount - 1, Math.ceil(3000 / binHz));
-
       const updateVolume = () => {
         analyser.getByteFrequencyData(dataArray);
         const avg = dataArray.reduce((sum, v) => sum + v, 0) / dataArray.length;
         const normalized = Math.min(1, avg / 80);
         setMicVolume(normalized);
-
-        if (isAiSpeakingRef.current) {
-          if (normalized > 0.15) {
-            if (bargeInSpeakStartRef.current === 0) {
-              bargeInSpeakStartRef.current = performance.now();
-            } else if (performance.now() - bargeInSpeakStartRef.current >= 600) {
-              // Two-factor speech check:
-              // (a) sustained > 600ms above threshold ✓
-              // (b) energy is concentrated in the speech band (300-3000 Hz).
-              // Broadband noise (dogs, doors, sneezes) fails (b); human voice passes.
-              let speechEnergy = 0;
-              let totalEnergy = 0;
-              for (let i = 1; i < analyser.frequencyBinCount; i++) {
-                const v = dataArray[i];
-                totalEnergy += v;
-                if (i >= speechLowBin && i <= speechHighBin) speechEnergy += v;
-              }
-              const speechRatio = totalEnergy > 0 ? speechEnergy / totalEnergy : 0;
-              if (speechRatio > 0.35) {
-                bargeInSpeakStartRef.current = 0;
-                stopAiAudio();
-                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                  wsRef.current.send(JSON.stringify({ type: "interrupt" }));
-                }
-                setSessionState("listening");
-                setStatusText("Listening...");
-              }
-            }
-          } else {
-            bargeInSpeakStartRef.current = 0;
-          }
-        } else {
-          bargeInSpeakStartRef.current = 0;
-        }
-
         animFrameRef.current = requestAnimationFrame(updateVolume);
       };
 
@@ -625,6 +607,27 @@ export default function App() {
     return () => { stopSession(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Space" && !e.repeat && sessionActiveRef.current) {
+        e.preventDefault();
+        pttPress();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        e.preventDefault();
+        pttRelease();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [pttPress, pttRelease]);
 
   // ── Auth screen ──
   if (screen === "auth") {
@@ -711,62 +714,59 @@ export default function App() {
           <p className="text-indigo-300 text-xs md:text-sm">Real-time voice conversation powered by Gemini</p>
         </div>
 
-        <div className="relative flex items-center justify-center w-36 h-36 md:w-52 md:h-52">
-          {isActive && [0, 1, 2].map((i) => (
-            <div
-              key={i}
-              className="absolute rounded-full border border-indigo-400/30"
-              style={{
-                width: `${100 + i * 24}px`,
-                height: `${100 + i * 24}px`,
-                animation: `ping ${1.2 + i * 0.4}s cubic-bezier(0, 0, 0.2, 1) infinite`,
-                animationDelay: `${i * 0.2}s`,
-                opacity: 0.4 - i * 0.1,
-              }}
-            />
-          ))}
+        {isActive && (
+          <div className="relative flex items-center justify-center w-36 h-36 md:w-52 md:h-52">
+            {[0, 1, 2].map((i) => (
+              <div
+                key={i}
+                className="absolute rounded-full border border-indigo-400/30"
+                style={{
+                  width: `${100 + i * 24}px`,
+                  height: `${100 + i * 24}px`,
+                  animation: `ping ${1.2 + i * 0.4}s cubic-bezier(0, 0, 0.2, 1) infinite`,
+                  animationDelay: `${i * 0.2}s`,
+                  opacity: 0.4 - i * 0.1,
+                }}
+              />
+            ))}
 
-          <div
-            className="relative flex items-center justify-center w-[90px] h-[90px] md:w-[120px] md:h-[120px]"
-            style={{ transform: `scale(${pulseScale})`, transition: "transform 0.08s ease-out" }}
-          >
-            <div className={`w-full h-full rounded-full flex items-center justify-center shadow-2xl ${
-              sessionState === "ai-speaking" ? "bg-gradient-to-br from-violet-500 to-indigo-600"
-              : sessionState === "listening" ? "bg-gradient-to-br from-emerald-500 to-teal-600"
-              : sessionState === "connecting" ? "bg-gradient-to-br from-amber-500 to-orange-600"
-              : sessionState === "error" ? "bg-gradient-to-br from-red-500 to-rose-600"
-              : "bg-gradient-to-br from-slate-600 to-slate-700"
-            }`}>
-              {sessionState === "idle" && (
-                <svg className="w-10 h-10 md:w-12 md:h-12 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-                </svg>
-              )}
-              {sessionState === "connecting" && (
-                <div className="w-7 h-7 md:w-8 md:h-8 border-2 border-white border-t-transparent rounded-full animate-spin" />
-              )}
-              {sessionState === "listening" && (
-                <svg className="w-10 h-10 md:w-12 md:h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-                </svg>
-              )}
-              {sessionState === "ai-speaking" && (
-                <div className="flex gap-1 items-end h-6 md:h-8">
-                  {[0, 1, 2, 3, 4].map((i) => (
-                    <div key={i} className="w-1.5 bg-white rounded-full"
-                      style={{ animation: "wave 1s ease-in-out infinite", animationDelay: `${i * 0.1}s`, height: "100%" }}
-                    />
-                  ))}
-                </div>
-              )}
-              {sessionState === "error" && (
-                <svg className="w-10 h-10 md:w-12 md:h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-                </svg>
-              )}
+            <div
+              className="relative flex items-center justify-center w-[90px] h-[90px] md:w-[120px] md:h-[120px]"
+              style={{ transform: `scale(${pulseScale})`, transition: "transform 0.08s ease-out" }}
+            >
+              <div className={`w-full h-full rounded-full flex items-center justify-center shadow-2xl ${
+                sessionState === "ai-speaking" ? "bg-gradient-to-br from-violet-500 to-indigo-600"
+                : sessionState === "listening" ? "bg-gradient-to-br from-emerald-500 to-teal-600"
+                : sessionState === "connecting" ? "bg-gradient-to-br from-amber-500 to-orange-600"
+                : sessionState === "error" ? "bg-gradient-to-br from-red-500 to-rose-600"
+                : "bg-gradient-to-br from-slate-600 to-slate-700"
+              }`}>
+                {sessionState === "connecting" && (
+                  <div className="w-7 h-7 md:w-8 md:h-8 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                )}
+                {sessionState === "listening" && (
+                  <svg className="w-10 h-10 md:w-12 md:h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+                  </svg>
+                )}
+                {sessionState === "ai-speaking" && (
+                  <div className="flex gap-1 items-end h-6 md:h-8">
+                    {[0, 1, 2, 3, 4].map((i) => (
+                      <div key={i} className="w-1.5 bg-white rounded-full"
+                        style={{ animation: "wave 1s ease-in-out infinite", animationDelay: `${i * 0.1}s`, height: "100%" }}
+                      />
+                    ))}
+                  </div>
+                )}
+                {sessionState === "error" && (
+                  <svg className="w-10 h-10 md:w-12 md:h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+                  </svg>
+                )}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         <div className="space-y-2 max-w-full px-2">
           <p className="text-indigo-200 text-xs md:text-sm min-h-[1.5rem] transition-all duration-300 break-words">{statusText}</p>
@@ -827,14 +827,34 @@ export default function App() {
         )}
 
         {isActive && (
-          <button onClick={() => stopSession()}
-            className="px-8 py-4 md:py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900 min-h-[48px]">
-            End Session
-          </button>
+          <div className="flex flex-col items-center gap-3">
+            <button
+              onMouseDown={pttPress}
+              onMouseUp={pttRelease}
+              onMouseLeave={() => { if (pttActiveRef.current) pttRelease(); }}
+              onTouchStart={(e) => { e.preventDefault(); pttPress(); }}
+              onTouchEnd={(e) => { e.preventDefault(); pttRelease(); }}
+              className={`w-20 h-20 md:w-24 md:h-24 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none ${
+                pttHeld
+                  ? "bg-emerald-500 ring-emerald-400 scale-110 shadow-emerald-500/40"
+                  : "bg-indigo-600 hover:bg-indigo-500 ring-indigo-400"
+              }`}
+            >
+              <svg className="w-8 h-8 md:w-10 md:h-10 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+              </svg>
+            </button>
+            <p className="text-xs text-indigo-300/70 select-none">
+              {pttHeld ? "Release to send" : "Hold to talk"}
+            </p>
+            <p className="hidden md:block text-xs text-indigo-400/50 select-none">Hold Space to talk</p>
+            <button onClick={() => stopSession()}
+              className="px-8 py-4 md:py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900 min-h-[48px]">
+              End Session
+            </button>
+          </div>
         )}
 
-        {sessionState === "listening" && <p className="text-xs text-indigo-400/70 px-4 break-words">Speak naturally — Gemini detects when you pause</p>}
-        {sessionState === "ai-speaking" && <p className="text-xs text-violet-400/70 px-4 break-words">Speak to interrupt the AI instantly</p>}
         {sessionState === "error" && <p className="text-xs text-red-400/70 px-4 break-words max-w-full">{statusText}</p>}
       </div>
 

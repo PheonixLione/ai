@@ -494,6 +494,11 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             aiSpeaking = false;
             setInterrupted();
           }
+        } else if (msg.type === "end_of_turn") {
+          clearInterrupted("end_of_turn");
+          if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
+            sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "activity-end");
+          }
         } else if (msg.type === "text") {
           clearInterrupted("new text turn");
           const textMsg = {

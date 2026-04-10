@@ -54,7 +54,7 @@ The main app is a single-page voice tutor at `artifacts/english-tutor` (served a
 
 ### Key Design Decisions
 - **1008 Error Fix**: Setup message does NOT include `system_instruction`. Tutor instructions are sent as the first `clientContent` text message after `setupComplete` is received.
-- **Barge-in**: Frontend monitors mic volume via AnalyserNode. When user speaks (volume > threshold) while AI audio is playing, it stops AI audio immediately and sends `{ type: "interrupt" }` over WebSocket.
+- **Push-to-Talk (PTT)**: User holds a button (or spacebar on desktop) to speak. Press interrupts AI audio and starts streaming mic audio. Release sends `end_of_turn` → backend sends `activityEnd` to Gemini. Mic audio is only streamed while PTT is held. No automatic voice-based barge-in.
 - **WebSocket Routing**: `/ws` path is proxied to the API server (configured in artifact.toml).
 
 ### Environment Variables
@@ -94,8 +94,8 @@ React + Vite + Tailwind single-page app for the AI English Tutor.
 - Entry: `src/App.tsx` — all app logic self-contained
 - Mic capture: AudioContext at 16kHz + ScriptProcessor → binary PCM → WebSocket
 - Playback: base64 PCM from WS → Float32Array → AudioBuffer → AudioBufferSource
-- Barge-in: AnalyserNode monitors volume, triggers interrupt when user speaks during AI playback
-- Visualizer: pulsing circle + expanding rings driven by mic volume / AI state
+- Push-to-Talk: hold button or spacebar to stream mic audio; release sends end-of-turn
+- Visualizer: pulsing circle + expanding rings driven by mic volume / AI state (only during active sessions)
 
 ### `lib/db` (`@workspace/db`)
 
