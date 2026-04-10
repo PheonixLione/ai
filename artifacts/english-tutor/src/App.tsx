@@ -300,6 +300,7 @@ export default function App() {
     setScreen("auth");
     setSelectedScenario(null);
     setCorrections([]);
+    setShowMobileFeedback(false);
     setSessionState("idle");
   }, []);
 
@@ -399,6 +400,7 @@ export default function App() {
     setMicVolume(0);
     setCorrections([]);
     setCorrectionPrompt(null);
+    setShowMobileFeedback(false);
     if (showError) {
       setSessionState("error");
       setStatusText(showError.message);
@@ -647,7 +649,7 @@ export default function App() {
           )}
           <button
             onClick={() => setShowMobileFeedback(false)}
-            className="md:hidden w-8 h-8 flex items-center justify-center rounded-full bg-white/10 text-white/60"
+            className="md:hidden w-11 h-11 flex items-center justify-center rounded-full bg-white/10 text-white/60"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
