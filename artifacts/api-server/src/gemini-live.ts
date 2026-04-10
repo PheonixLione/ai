@@ -144,6 +144,8 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
     // Whether AI is currently producing audio for this turn
     let aiSpeaking = false;
+    // True while inside a client activityStart/activityEnd window — audio is only forwarded when true
+    let inActivityWindow = false;
     // Set to true on barge-in; cleared on turnComplete or new explicit text turn.
     let turnInterrupted = false;
     let interruptTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -195,6 +197,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     function forwardAudioChunk(raw: Buffer) {
       if (!geminiWs || geminiWs.readyState !== NodeWS.OPEN) return;
       if (turnInterrupted) return;
+      if (!inActivityWindow) return;
 
       const base64Audio = raw.toString("base64");
       const audioMsg = {
@@ -505,16 +508,19 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           }
         } else if (msg.type === "activityStart") {
           if (!sessionReady) return;
+          inActivityWindow = true;
           clearInterrupted("activityStart");
           if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
             sendToGemini(geminiWs, { realtimeInput: { activityStart: {} } }, "activity-start");
           }
         } else if (msg.type === "activityEnd") {
           if (!sessionReady) return;
+          inActivityWindow = false;
           if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
             sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "activity-end");
           }
         } else if (msg.type === "end_of_turn") {
+          inActivityWindow = false;
           clearInterrupted("end_of_turn");
           if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
             sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "activity-end");
