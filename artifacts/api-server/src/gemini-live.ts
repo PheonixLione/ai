@@ -314,6 +314,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           sendToGemini(geminiWs, {
             realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: silenceB64 } },
           }, "greeting-silence");
+          sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "greeting-end-turn");
 
           if (clientWs.readyState === NodeWS.OPEN) {
             clientWs.send(JSON.stringify({

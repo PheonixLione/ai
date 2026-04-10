@@ -358,7 +358,7 @@ export default function App() {
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
             setSessionState("listening");
-            setStatusText("Listening...");
+            setStatusText("Hold the button to speak");
           }
         }
       };
@@ -422,7 +422,7 @@ export default function App() {
       wsRef.current.send(JSON.stringify({ type: "interrupt" }));
     }
     setSessionState("listening");
-    setStatusText("Listening...");
+    setStatusText("Listening... release to send");
   }, [stopAiAudio]);
 
   const pttRelease = useCallback(() => {
@@ -462,7 +462,7 @@ export default function App() {
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
             setSessionState("listening");
-            setStatusText("Listening...");
+            setStatusText("Hold the button to speak");
           }
         } else {
           turnCompleteReceivedRef.current = true;
