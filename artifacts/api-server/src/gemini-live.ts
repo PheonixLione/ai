@@ -303,14 +303,12 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           sessionReady = true;
           logger.info("setupComplete received — session ready");
 
-          // Flush any audio that buffered during setup
           if (audioBuffer.length > 0) {
-            logger.info({ chunks: audioBuffer.length }, "Flushing buffered audio");
-            for (const chunk of audioBuffer) {
-              forwardAudioChunk(chunk);
-            }
+            logger.info({ chunks: audioBuffer.length }, "Discarding pre-setup buffered audio (PTT mode)");
             audioBuffer = [];
           }
+
+          sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "initial-activity-end");
 
           if (clientWs.readyState === NodeWS.OPEN) {
             clientWs.send(JSON.stringify({

@@ -452,8 +452,8 @@ export default function App() {
         if (serverUserId != null) {
           localStorage.setItem("auth_user_id", String(serverUserId));
         }
-        setSessionState("listening");
-        setStatusText("Listening...");
+        setSessionState("ai-speaking");
+        setStatusText("Coach Aria is greeting you...");
       } else if (type === "audio") {
         enqueueAiAudio(msg.data as string, msg.mimeType as string | undefined);
       } else if (type === "turnComplete") {
