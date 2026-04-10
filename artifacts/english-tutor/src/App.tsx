@@ -264,6 +264,7 @@ export default function App() {
   const [corrections, setCorrections] = useState<Correction[]>([]);
   const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
   const [correctionPrompt, setCorrectionPrompt] = useState<{ original: string; corrected: string } | null>(null);
+  const [showMobileFeedback, setShowMobileFeedback] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -631,15 +632,64 @@ export default function App() {
   const isActive = sessionState !== "idle" && sessionState !== "error";
   const pulseScale = isActive ? (sessionState === "ai-speaking" ? 1.15 : 1 + micVolume * 0.35) : 1;
 
-  return (
-    <div className="min-h-screen flex bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden">
-      <div className="absolute inset-0 pointer-events-none">
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
-        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
+  const feedbackPanel = (
+    <>
+      <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between shrink-0">
+        <div>
+          <h2 className="text-white font-semibold text-sm">Session Feedback</h2>
+          <p className="text-indigo-400/70 text-xs mt-0.5">Grammar corrections in real-time</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {corrections.length > 0 && (
+            <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-300 text-xs font-semibold border border-indigo-500/30">
+              {corrections.length}
+            </span>
+          )}
+          <button
+            onClick={() => setShowMobileFeedback(false)}
+            className="md:hidden w-8 h-8 flex items-center justify-center rounded-full bg-white/10 text-white/60"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+          </button>
+        </div>
       </div>
 
-      {/* Logout button */}
-      <div className="absolute top-4 right-4 z-20 flex items-center gap-3">
+      {correctionPrompt && (
+        <div className="mx-3 mt-3 px-4 py-3 rounded-xl bg-amber-500/15 border border-amber-400/40 animate-fade-slide-in">
+          <p className="text-amber-300 text-xs font-semibold uppercase tracking-wide mb-1.5">Repeat after me</p>
+          <p className="text-white text-sm font-medium leading-snug break-words">"{correctionPrompt.corrected}"</p>
+          <p className="text-amber-400/60 text-xs mt-1 line-through leading-snug break-words">"{correctionPrompt.original}"</p>
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        {corrections.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-48 text-center gap-3">
+            <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
+              <svg className="w-6 h-6 text-indigo-400/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
+              </svg>
+            </div>
+            <div>
+              <p className="text-white/40 text-sm font-medium">No corrections yet</p>
+              <p className="text-white/25 text-xs mt-1">Mistakes will appear here as you practice</p>
+            </div>
+          </div>
+        ) : (
+          corrections.map((c) => <CorrectionCard key={c.id} correction={c} />)
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-x-hidden overflow-y-auto">
+      <div className="absolute inset-0 pointer-events-none">
+        <div className="absolute top-1/4 left-1/4 w-64 md:w-96 h-64 md:h-96 bg-indigo-600/10 rounded-full blur-3xl" />
+        <div className="absolute bottom-1/4 right-1/4 w-64 md:w-96 h-64 md:h-96 bg-violet-600/10 rounded-full blur-3xl" />
+      </div>
+
+      <div className="absolute top-3 right-3 md:top-4 md:right-4 z-20 flex items-center gap-2 md:gap-3">
         {authUsername && (
           <span className="text-white/40 text-xs hidden sm:block">
             {authUsername}
@@ -647,27 +697,26 @@ export default function App() {
         )}
         <button
           onClick={handleLogout}
-          className="px-3.5 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/60 hover:text-white text-xs font-medium transition-all duration-200"
+          className="px-3 py-2 md:px-3.5 md:py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/60 hover:text-white text-xs font-medium transition-all duration-200 min-h-[44px] md:min-h-0 flex items-center"
         >
           Log Out
         </button>
       </div>
 
-      {/* Left: mic + controls */}
-      <div className="relative z-10 flex flex-col items-center justify-center flex-1 gap-10 px-6 text-center">
-        <div className="space-y-2">
-          <h1 className="text-4xl font-bold text-white tracking-tight">AI English Tutor</h1>
-          <p className="text-indigo-300 text-sm">Real-time voice conversation powered by Gemini</p>
+      <div className="relative z-10 flex flex-col items-center justify-center flex-1 gap-6 md:gap-10 px-4 md:px-6 py-16 md:py-6 text-center min-w-0">
+        <div className="space-y-1 md:space-y-2 max-w-full px-2">
+          <h1 className="text-2xl md:text-4xl font-bold text-white tracking-tight">AI English Tutor</h1>
+          <p className="text-indigo-300 text-xs md:text-sm">Real-time voice conversation powered by Gemini</p>
         </div>
 
-        <div className="relative flex items-center justify-center w-52 h-52">
+        <div className="relative flex items-center justify-center w-36 h-36 md:w-52 md:h-52">
           {isActive && [0, 1, 2].map((i) => (
             <div
               key={i}
               className="absolute rounded-full border border-indigo-400/30"
               style={{
-                width: `${130 + i * 30}px`,
-                height: `${130 + i * 30}px`,
+                width: `${100 + i * 24}px`,
+                height: `${100 + i * 24}px`,
                 animation: `ping ${1.2 + i * 0.4}s cubic-bezier(0, 0, 0.2, 1) infinite`,
                 animationDelay: `${i * 0.2}s`,
                 opacity: 0.4 - i * 0.1,
@@ -676,8 +725,8 @@ export default function App() {
           ))}
 
           <div
-            className="relative flex items-center justify-center"
-            style={{ width: "120px", height: "120px", transform: `scale(${pulseScale})`, transition: "transform 0.08s ease-out" }}
+            className="relative flex items-center justify-center w-[90px] h-[90px] md:w-[120px] md:h-[120px]"
+            style={{ transform: `scale(${pulseScale})`, transition: "transform 0.08s ease-out" }}
           >
             <div className={`w-full h-full rounded-full flex items-center justify-center shadow-2xl ${
               sessionState === "ai-speaking" ? "bg-gradient-to-br from-violet-500 to-indigo-600"
@@ -687,20 +736,20 @@ export default function App() {
               : "bg-gradient-to-br from-slate-600 to-slate-700"
             }`}>
               {sessionState === "idle" && (
-                <svg className="w-12 h-12 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-10 h-10 md:w-12 md:h-12 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
                 </svg>
               )}
               {sessionState === "connecting" && (
-                <div className="w-8 h-8 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                <div className="w-7 h-7 md:w-8 md:h-8 border-2 border-white border-t-transparent rounded-full animate-spin" />
               )}
               {sessionState === "listening" && (
-                <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-10 h-10 md:w-12 md:h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
                 </svg>
               )}
               {sessionState === "ai-speaking" && (
-                <div className="flex gap-1 items-end h-8">
+                <div className="flex gap-1 items-end h-6 md:h-8">
                   {[0, 1, 2, 3, 4].map((i) => (
                     <div key={i} className="w-1.5 bg-white rounded-full"
                       style={{ animation: "wave 1s ease-in-out infinite", animationDelay: `${i * 0.1}s`, height: "100%" }}
@@ -709,7 +758,7 @@ export default function App() {
                 </div>
               )}
               {sessionState === "error" && (
-                <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-10 h-10 md:w-12 md:h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
                 </svg>
               )}
@@ -717,8 +766,8 @@ export default function App() {
           </div>
         </div>
 
-        <div className="space-y-2">
-          <p className="text-indigo-200 text-sm min-h-[1.5rem] transition-all duration-300">{statusText}</p>
+        <div className="space-y-2 max-w-full px-2">
+          <p className="text-indigo-200 text-xs md:text-sm min-h-[1.5rem] transition-all duration-300 break-words">{statusText}</p>
           {isActive && (
             <div className="flex gap-1 items-center justify-center h-6">
               {Array.from({ length: 20 }).map((_, i) => (
@@ -730,28 +779,27 @@ export default function App() {
           )}
         </div>
 
-        {/* Scenario selector — only shown when session is idle */}
         {!isActive && (
-          <div className="w-full max-w-sm space-y-3">
+          <div className="w-full max-w-sm space-y-3 px-2">
             <p className="text-indigo-300/80 text-xs font-medium uppercase tracking-widest text-center">Choose a scenario</p>
             <div className="flex flex-col gap-2.5">
               {SCENARIOS.map((s) => (
                 <button
                   key={s.key}
                   onClick={() => setSelectedScenario(s.key)}
-                  className={`w-full text-left px-4 py-3.5 rounded-xl border transition-all duration-200 active:scale-[0.98] focus:outline-none ${
+                  className={`w-full text-left px-4 py-4 md:py-3.5 rounded-xl border transition-all duration-200 active:scale-[0.98] focus:outline-none min-h-[56px] ${
                     selectedScenario === s.key
                       ? "bg-indigo-600/30 border-indigo-400/60 shadow-lg shadow-indigo-900/30"
                       : "bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20"
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <span className="text-xl leading-none">{s.icon}</span>
-                    <div className="min-w-0">
+                    <span className="text-xl leading-none shrink-0">{s.icon}</span>
+                    <div className="min-w-0 flex-1">
                       <p className={`text-sm font-semibold leading-tight ${selectedScenario === s.key ? "text-indigo-200" : "text-white"}`}>
                         {s.label}
                       </p>
-                      <p className="text-xs text-white/40 mt-0.5 leading-snug">{s.description}</p>
+                      <p className="text-xs text-white/40 mt-0.5 leading-snug break-words">{s.description}</p>
                     </div>
                     {selectedScenario === s.key && (
                       <div className="ml-auto shrink-0 w-5 h-5 rounded-full bg-indigo-500 flex items-center justify-center">
@@ -768,7 +816,7 @@ export default function App() {
             {selectedScenario && (
               <button
                 onClick={startSession}
-                className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900 animate-fade-slide-in"
+                className="w-full py-4 md:py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900 animate-fade-slide-in min-h-[48px]"
               >
                 Start Training
               </button>
@@ -778,57 +826,45 @@ export default function App() {
 
         {isActive && (
           <button onClick={() => stopSession()}
-            className="px-8 py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900">
+            className="px-8 py-4 md:py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900 min-h-[48px]">
             End Session
           </button>
         )}
 
-        {sessionState === "listening" && <p className="text-xs text-indigo-400/70">Speak naturally — Gemini detects when you pause</p>}
-        {sessionState === "ai-speaking" && <p className="text-xs text-violet-400/70">Speak to interrupt the AI instantly</p>}
-        {sessionState === "error" && <p className="text-xs text-red-400/70">{statusText}</p>}
+        {sessionState === "listening" && <p className="text-xs text-indigo-400/70 px-4 break-words">Speak naturally — Gemini detects when you pause</p>}
+        {sessionState === "ai-speaking" && <p className="text-xs text-violet-400/70 px-4 break-words">Speak to interrupt the AI instantly</p>}
+        {sessionState === "error" && <p className="text-xs text-red-400/70 px-4 break-words max-w-full">{statusText}</p>}
       </div>
 
-      {/* Right: Session Feedback sidebar — only visible during an active session */}
       {isActive && (
-        <div className="relative z-10 w-80 xl:w-96 flex flex-col border-l border-white/10 bg-black/20 backdrop-blur-sm animate-fade-slide-in">
-          <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between shrink-0">
-            <div>
-              <h2 className="text-white font-semibold text-sm">Session Feedback</h2>
-              <p className="text-indigo-400/70 text-xs mt-0.5">Grammar corrections in real-time</p>
-            </div>
+        <>
+          <div className="hidden md:flex relative z-10 w-80 xl:w-96 flex-col border-l border-white/10 bg-black/20 backdrop-blur-sm animate-fade-slide-in">
+            {feedbackPanel}
+          </div>
+
+          <button
+            onClick={() => setShowMobileFeedback(true)}
+            className="md:hidden fixed bottom-5 right-5 z-30 w-14 h-14 rounded-full bg-indigo-600 shadow-lg shadow-indigo-900/50 flex items-center justify-center active:scale-95 transition-transform"
+          >
+            <svg className="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
+            </svg>
             {corrections.length > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-300 text-xs font-semibold border border-indigo-500/30">
+              <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-500 text-white text-xs font-bold flex items-center justify-center">
                 {corrections.length}
               </span>
             )}
-          </div>
+          </button>
 
-          {correctionPrompt && (
-            <div className="mx-3 mt-3 px-4 py-3 rounded-xl bg-amber-500/15 border border-amber-400/40 animate-fade-slide-in">
-              <p className="text-amber-300 text-xs font-semibold uppercase tracking-wide mb-1.5">Repeat after me</p>
-              <p className="text-white text-sm font-medium leading-snug">"{correctionPrompt.corrected}"</p>
-              <p className="text-amber-400/60 text-xs mt-1 line-through leading-snug">"{correctionPrompt.original}"</p>
+          {showMobileFeedback && (
+            <div className="md:hidden fixed inset-0 z-40 flex flex-col">
+              <div className="flex-1 bg-black/40 backdrop-blur-sm" onClick={() => setShowMobileFeedback(false)} />
+              <div className="bg-slate-900 border-t border-white/10 rounded-t-2xl flex flex-col max-h-[70vh] animate-slide-up">
+                {feedbackPanel}
+              </div>
             </div>
           )}
-
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {corrections.length === 0 ? (
-              <div className="flex flex-col items-center justify-center h-48 text-center gap-3">
-                <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
-                  <svg className="w-6 h-6 text-indigo-400/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
-                  </svg>
-                </div>
-                <div>
-                  <p className="text-white/40 text-sm font-medium">No corrections yet</p>
-                  <p className="text-white/25 text-xs mt-1">Mistakes will appear here as you practice</p>
-                </div>
-              </div>
-            ) : (
-              corrections.map((c) => <CorrectionCard key={c.id} correction={c} />)
-            )}
-          </div>
-        </div>
+        </>
       )}
 
       <style>{`
