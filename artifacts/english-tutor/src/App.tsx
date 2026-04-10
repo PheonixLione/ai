@@ -616,7 +616,7 @@ export default function App() {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === "Space") {
+      if (e.code === "Space" && sessionActiveRef.current) {
         e.preventDefault();
         pttRelease();
       }
