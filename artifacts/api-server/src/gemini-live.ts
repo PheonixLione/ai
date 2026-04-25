@@ -3,6 +3,8 @@ import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { existsSync } from "fs";
+import { writeFile } from "fs/promises";
 import jwt from "jsonwebtoken";
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
 // onnxruntime-node is the Node.js ONNX runtime used to run the Silero VAD model
@@ -21,6 +23,30 @@ const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change
 // Path to the Silero VAD v5 ONNX model file, stored one level above dist/
 const VAD_MODEL_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "silero_vad.onnx");
 
+// Official Silero VAD ONNX model download URL, pinned to the v5.1.2 release tag
+// so the download is reproducible across deployments and not affected by future commits.
+const VAD_MODEL_URL = "https://github.com/snakers4/silero-vad/raw/v5.1.2/src/silero_vad/data/silero_vad.onnx";
+
+/**
+ * Ensures the Silero VAD ONNX model file exists at `dest`.
+ * If missing, downloads it from the official GitHub source and writes it to disk.
+ * Throws on download or write failure so the caller can disable VAD gracefully.
+ */
+async function ensureVadModel(dest: string): Promise<void> {
+  if (existsSync(dest)) return;
+
+  logger.warn({ dest, url: VAD_MODEL_URL }, "Silero VAD model not found — downloading from GitHub (this is a one-time download of ~2 MB)");
+
+  const response = await fetch(VAD_MODEL_URL);
+  if (!response.ok) {
+    throw new Error(`VAD model download failed: HTTP ${response.status} ${response.statusText}`);
+  }
+
+  const buffer = await response.arrayBuffer();
+  await writeFile(dest, Buffer.from(buffer));
+  logger.info({ dest, bytes: buffer.byteLength }, "Silero VAD model downloaded and saved successfully");
+}
+
 // Speech probability threshold: chunks scoring below 0.5 are considered non-speech and dropped.
 // Chunks scoring >= 0.5 are forwarded to Gemini unchanged.
 const VAD_THRESHOLD = 0.5;
@@ -38,6 +64,9 @@ const EXPECTED_VAD_OUTPUTS = ["output", "stateN"];
 // Errors here must not crash the server — VAD is a nice-to-have filter.
 (async () => {
   try {
+    // Download the model if it is not already present on disk (e.g. fresh deployment).
+    await ensureVadModel(VAD_MODEL_PATH);
+
     const sess = await ort.InferenceSession.create(VAD_MODEL_PATH);
 
     // Log the actual I/O names so they are visible in production logs for diagnostics.
@@ -74,7 +103,7 @@ const EXPECTED_VAD_OUTPUTS = ["output", "stateN"];
     // Assign the validated session only after the self-test succeeds.
     vadSession = sess;
   } catch (err) {
-    logger.error({ err, modelPath: VAD_MODEL_PATH }, "Failed to load or verify Silero VAD model — VAD disabled, all audio will be forwarded to Gemini");
+    logger.warn({ err, modelPath: VAD_MODEL_PATH }, "Failed to load or verify Silero VAD model — VAD disabled, all audio will be forwarded to Gemini");
   }
 })();
 
