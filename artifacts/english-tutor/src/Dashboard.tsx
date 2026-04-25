@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { StreakWidget } from "./components/StreakWidget";
+import { ActivityHeatmap } from "./components/ActivityHeatmap";
 
 function getApiBase(): string {
   return `${window.location.protocol}//${window.location.host}`;
@@ -28,6 +29,8 @@ type FluencyPoint = {
   score: number;
 };
 
+type ActivityDay = { date: string; count: number };
+
 type DashboardData = {
   totalSessions: number;
   totalCorrections: number;
@@ -40,6 +43,7 @@ type DashboardData = {
   longestStreak: number;
   weekActivity: boolean[];
   fluencyHistory: FluencyPoint[];
+  activityHistory: ActivityDay[];
 };
 
 function formatDate(iso: string): string {
@@ -345,6 +349,10 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                     weekActivity={data.weekActivity}
                   />
                 </div>
+
+                {data.activityHistory && data.activityHistory.length > 0 && (
+                  <ActivityHeatmap activityHistory={data.activityHistory} />
+                )}
 
                 {data.latestFluencyScore != null && (
                   <FluencyCard score={data.latestFluencyScore} />

@@ -34,7 +34,7 @@ router.get("/dashboard", async (req, res) => {
   }
 
   try {
-    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, latestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
+    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, activityHistoryResult, latestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
       pool.query<{ id: number; summary: string; created_at: string }>(
         `SELECT id, summary, created_at FROM session_summaries
          WHERE user_id = $1 ORDER BY created_at DESC`,
@@ -67,6 +67,14 @@ router.get("/dashboard", async (req, res) => {
            AND created_at < date_trunc('week', CURRENT_DATE) + INTERVAL '7 days'`,
         [userId]
       ),
+      pool.query<{ day: string; count: string }>(
+        `SELECT DATE(created_at) AS day, COUNT(*) AS count
+         FROM session_summaries
+         WHERE user_id = $1
+           AND created_at >= CURRENT_DATE - INTERVAL '83 days'
+         GROUP BY DATE(created_at)`,
+        [userId]
+      ),
       getLatestFluencyScore(userId),
       getFluencyHistory(userId),
       pool.query<{ total_sessions: string }>(
@@ -87,6 +95,16 @@ router.get("/dashboard", async (req, res) => {
     const recentSummary = sessions[0]?.summary ?? null;
     const currentStreak = streakResult.rows[0]?.current_streak ?? 0;
     const longestStreak = streakResult.rows[0]?.longest_streak ?? 0;
+
+    const activityByDay = new Map(activityHistoryResult.rows.map((r) => [r.day, parseInt(r.count, 10)]));
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    const activityHistory: { date: string; count: number }[] = Array.from({ length: 84 }, (_, i) => {
+      const d = new Date(today);
+      d.setUTCDate(d.getUTCDate() - (83 - i));
+      const dateStr = d.toISOString().split("T")[0];
+      return { date: dateStr, count: activityByDay.get(dateStr) ?? 0 };
+    });
 
     const practicedDates = new Set(weekActivityResult.rows.map((r) => r.practiced_date));
     const weekStart = getIsoWeekMonday(new Date());
@@ -109,6 +127,7 @@ router.get("/dashboard", async (req, res) => {
       currentStreak,
       longestStreak,
       weekActivity,
+      activityHistory,
       latestFluencyScore,
       fluencyHistory,
     });
