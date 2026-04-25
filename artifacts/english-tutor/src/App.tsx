@@ -267,6 +267,10 @@ export default function App() {
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
   const [micVolume, setMicVolume] = useState(0);
   const [micRmsDebug, setMicRmsDebug] = useState(0);
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState("");
+  const [micTestStatus, setMicTestStatus] = useState<"idle" | "testing" | "granted" | "denied">("idle");
+  const [micTestMessage, setMicTestMessage] = useState("");
   const [corrections, setCorrections] = useState<Correction[]>([]);
   const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
   const [correctionPrompt, setCorrectionPrompt] = useState<{ original: string; corrected: string } | null>(null);
@@ -613,10 +617,21 @@ export default function App() {
       setSessionState("connecting");
       setStatusText("Connecting...");
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { noiseSuppression: true, echoCancellation: true, autoGainControl: true },
-      });
+      const audioConstraints: MediaTrackConstraints = {
+        noiseSuppression: true,
+        echoCancellation: true,
+        autoGainControl: true,
+      };
+      if (selectedMicId) audioConstraints.deviceId = { exact: selectedMicId };
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       mediaStreamRef.current = stream;
+
+      // Log which mic device is actually active
+      const micTrack = stream.getAudioTracks()[0];
+      if (micTrack) {
+        const s = micTrack.getSettings();
+        console.log("Session mic — label:", micTrack.label || "(no label)", "| deviceId:", s.deviceId || "(none)", "| sampleRate:", s.sampleRate, "| readyState:", micTrack.readyState);
+      }
 
       // Use the browser's native sample rate — we downsample manually to 16kHz before sending
       const audioCtx = new AudioContext();
@@ -717,9 +732,9 @@ export default function App() {
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
         const rms = Math.sqrt(sumSq / input.length);
 
-        // Update debug RMS display ~5 times/sec (every 4 frames)
+        // Update debug RMS display ~10 times/sec (every 2 frames ≈ 100ms)
         rmsUpdateCounter++;
-        if (rmsUpdateCounter % 4 === 0) {
+        if (rmsUpdateCounter % 2 === 0) {
           setMicRmsDebug(rms);
         }
 
@@ -778,9 +793,20 @@ export default function App() {
       isMicActiveRef.current = true;
       animFrameRef.current = requestAnimationFrame(updateVolume);
     } catch (err) {
-      stopSession({ message: `Failed to start: ${err instanceof Error ? err.message : "Unknown error"}` });
+      const isDomEx = err instanceof DOMException;
+      const isPermission = isDomEx && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+      const isNotFound = isDomEx && err.name === "NotFoundError";
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error("startSession failed:", err);
+      stopSession({
+        message: isPermission
+          ? "Microphone access was denied. Allow microphone permission in your browser and try again."
+          : isNotFound
+          ? "No microphone found. Plug in a mic and try again."
+          : `Failed to start: ${msg}`,
+      });
     }
-  }, [handleMessage, handleLogout, selectedScenario, stopAiAudio, stopSession, token]);
+  }, [handleMessage, handleLogout, selectedMicId, selectedScenario, stopAiAudio, stopSession, token]);
 
   useEffect(() => {
     return () => { stopSession(); };
@@ -798,6 +824,63 @@ export default function App() {
     }
     keysToRemove.forEach((k) => localStorage.removeItem(k));
   }, []);
+
+  // Resume AudioContext on any user interaction — browsers auto-suspend it
+  // when there is no audio output, which kills mic capture.
+  useEffect(() => {
+    const resume = () => {
+      if (audioCtxRef.current?.state === "suspended") {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+    };
+    document.addEventListener("click", resume);
+    document.addEventListener("touchend", resume);
+    return () => {
+      document.removeEventListener("click", resume);
+      document.removeEventListener("touchend", resume);
+    };
+  }, []);
+
+  // Enumerate available microphone devices; re-run when devices change
+  const enumerateMicDevices = useCallback(async () => {
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      setMicDevices(all.filter((d) => d.kind === "audioinput"));
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    enumerateMicDevices();
+    navigator.mediaDevices.addEventListener("devicechange", enumerateMicDevices);
+    return () => navigator.mediaDevices.removeEventListener("devicechange", enumerateMicDevices);
+  }, [enumerateMicDevices]);
+
+  // Explicitly request mic permission and confirm to the user
+  const testMicrophone = useCallback(async () => {
+    setMicTestStatus("testing");
+    setMicTestMessage("Requesting microphone access…");
+    try {
+      const constraints: MediaStreamConstraints = selectedMicId
+        ? { audio: { deviceId: { exact: selectedMicId } } }
+        : { audio: true };
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const track = stream.getAudioTracks()[0];
+      const settings = track?.getSettings();
+      console.log(
+        "Mic test — label:", track?.label || "(no label)",
+        "| deviceId:", settings?.deviceId || "(none)",
+        "| sampleRate:", settings?.sampleRate,
+      );
+      stream.getTracks().forEach((t) => t.stop());
+      await enumerateMicDevices(); // re-enumerate to get labels now permission is granted
+      setMicTestStatus("granted");
+      setMicTestMessage(`Mic access granted: "${track?.label || "Unknown device"}"`);
+    } catch (err) {
+      console.error("Mic test failed:", err);
+      setMicTestStatus("denied");
+      setMicTestMessage(`Mic error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [selectedMicId, enumerateMicDevices]);
 
   // Check onboarding status on initial load when already authenticated
   useEffect(() => {
@@ -1272,7 +1355,7 @@ export default function App() {
             </div>
           )}
           {isActive && (
-            <div className="mx-auto max-w-xs rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-left font-mono text-xs leading-relaxed">
+            <div className="mx-auto max-w-xs rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-left font-mono text-xs leading-relaxed space-y-0.5">
               <p className="text-white/50 mb-1 uppercase tracking-widest text-[10px]">Mic Debug</p>
               <p>
                 <span className="text-white/50">RMS: </span>
@@ -1288,6 +1371,11 @@ export default function App() {
                   {micRmsDebug > 0.008 ? "VOICE DETECTED" : "silent"}
                 </span>
               </p>
+              {micRmsDebug === 0 && (
+                <p className="text-yellow-400/80 text-[10px] leading-tight pt-1 border-t border-white/10 mt-1">
+                  RMS is 0 — if your mic is active, try opening this app in a new browser tab instead of the Replit preview pane. Nested iframes can block mic audio.
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -1304,6 +1392,41 @@ export default function App() {
 
         {!isActive && (
           <div className="w-full max-w-sm space-y-3 px-2">
+
+            {/* Microphone test + device selector */}
+            <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2">
+              <p className="text-indigo-300/70 text-xs font-medium uppercase tracking-widest">Microphone</p>
+
+              {micDevices.length > 1 && (
+                <select
+                  value={selectedMicId}
+                  onChange={(e) => setSelectedMicId(e.target.value)}
+                  className="w-full rounded-lg bg-black/30 border border-white/10 text-white text-xs px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                >
+                  <option value="">Default microphone</option>
+                  {micDevices.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label || `Microphone ${d.deviceId.slice(0, 6)}`}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                onClick={testMicrophone}
+                disabled={micTestStatus === "testing"}
+                className="w-full py-2 rounded-lg bg-indigo-700/50 hover:bg-indigo-600/60 disabled:opacity-50 text-white text-xs font-medium transition-colors"
+              >
+                {micTestStatus === "testing" ? "Testing…" : "Test Microphone"}
+              </button>
+
+              {micTestMessage && (
+                <p className={`text-xs break-words ${micTestStatus === "granted" ? "text-green-400" : micTestStatus === "denied" ? "text-red-400" : "text-indigo-300"}`}>
+                  {micTestMessage}
+                </p>
+              )}
+            </div>
+
             <p className="text-indigo-300/80 text-xs font-medium uppercase tracking-widest text-center">Choose a scenario</p>
             <div className="flex flex-col gap-2.5">
               {SCENARIOS.map((s) => (
