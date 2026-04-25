@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger";
 import { JWT_SECRET } from "./auth";
-import { getLatestFluencyScore } from "../db";
+import { getLatestFluencyScore, getFluencyHistory } from "../db";
 
 const router = Router();
 
@@ -34,7 +34,7 @@ router.get("/dashboard", async (req, res) => {
   }
 
   try {
-    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, latestFluencyScore] = await Promise.all([
+    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, latestFluencyScore, fluencyHistory] = await Promise.all([
       pool.query<{ id: number; summary: string; created_at: string }>(
         `SELECT id, summary, created_at FROM session_summaries
          WHERE user_id = $1 ORDER BY created_at DESC`,
@@ -68,6 +68,7 @@ router.get("/dashboard", async (req, res) => {
         [userId]
       ),
       getLatestFluencyScore(userId),
+      getFluencyHistory(userId),
     ]);
 
     const sessions = sessionsResult.rows;
@@ -104,6 +105,7 @@ router.get("/dashboard", async (req, res) => {
       longestStreak,
       weekActivity,
       latestFluencyScore,
+      fluencyHistory,
     });
   } catch (err) {
     logger.error({ err }, "Dashboard query failed");

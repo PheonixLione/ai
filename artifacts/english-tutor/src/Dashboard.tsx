@@ -23,6 +23,11 @@ type RecentError = {
   created_at: string;
 };
 
+type FluencyPoint = {
+  date: string;
+  score: number;
+};
+
 type DashboardData = {
   totalSessions: number;
   totalCorrections: number;
@@ -34,6 +39,7 @@ type DashboardData = {
   currentStreak: number;
   longestStreak: number;
   weekActivity: boolean[];
+  fluencyHistory: FluencyPoint[];
 };
 
 function formatDate(iso: string): string {
@@ -87,6 +93,106 @@ function FluencyCard({ score }: { score: number }) {
           {label}
         </span>
         <span>Advanced</span>
+      </div>
+    </div>
+  );
+}
+
+function FluencyChart({ history }: { history: FluencyPoint[] }) {
+  if (history.length < 2) {
+    return (
+      <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-2">
+        <h2 className="text-sm font-semibold text-white">Fluency Over Time</h2>
+        <p className="text-sm text-white/40 text-center py-4">
+          Complete at least 2 sessions with a fluency score to see your trend.
+        </p>
+      </div>
+    );
+  }
+
+  const W = 520;
+  const H = 140;
+  const padL = 28;
+  const padR = 12;
+  const padT = 12;
+  const padB = 28;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+
+  const minScore = 1;
+  const maxScore = 10;
+
+  const toX = (i: number) => padL + (i / (history.length - 1)) * innerW;
+  const toY = (s: number) => padT + innerH - ((s - minScore) / (maxScore - minScore)) * innerH;
+
+  const linePath = history
+    .map((p, i) => `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(p.score).toFixed(1)}`)
+    .join(" ");
+
+  const areaPath =
+    `${linePath} L${toX(history.length - 1).toFixed(1)},${(padT + innerH).toFixed(1)} L${padL.toFixed(1)},${(padT + innerH).toFixed(1)} Z`;
+
+  const yTicks = [1, 3, 5, 7, 10];
+  const xLabels = history.length <= 6
+    ? history.map((p, i) => ({ i, label: new Date(p.date).toLocaleDateString(undefined, { month: "short", day: "numeric" }) }))
+    : [0, Math.floor((history.length - 1) / 2), history.length - 1].map((i) => ({
+        i,
+        label: new Date(history[i].date).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+      }));
+
+  return (
+    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-white">Fluency Over Time</h2>
+        <span className="text-xs text-white/40">{history.length} sessions</span>
+      </div>
+      <div className="w-full overflow-hidden">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: "140px" }} aria-label="Fluency progress chart">
+          <defs>
+            <linearGradient id="fluencyGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#818cf8" stopOpacity="0.35" />
+              <stop offset="100%" stopColor="#818cf8" stopOpacity="0.03" />
+            </linearGradient>
+          </defs>
+
+          {yTicks.map((tick) => (
+            <g key={tick}>
+              <line
+                x1={padL} y1={toY(tick).toFixed(1)}
+                x2={W - padR} y2={toY(tick).toFixed(1)}
+                stroke="rgba(255,255,255,0.07)" strokeWidth="1"
+              />
+              <text
+                x={padL - 4} y={toY(tick)}
+                textAnchor="end" dominantBaseline="middle"
+                fontSize="9" fill="rgba(255,255,255,0.3)"
+              >
+                {tick}
+              </text>
+            </g>
+          ))}
+
+          <path d={areaPath} fill="url(#fluencyGrad)" />
+          <path d={linePath} fill="none" stroke="#818cf8" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+
+          {history.map((p, i) => (
+            <circle
+              key={i}
+              cx={toX(i).toFixed(1)} cy={toY(p.score).toFixed(1)}
+              r="3.5" fill="#818cf8" stroke="rgba(15,23,42,0.8)" strokeWidth="1.5"
+            />
+          ))}
+
+          {xLabels.map(({ i, label }) => (
+            <text
+              key={i}
+              x={toX(i).toFixed(1)} y={H - 4}
+              textAnchor="middle" fontSize="9" fill="rgba(255,255,255,0.35)"
+            >
+              {label}
+            </text>
+          ))}
+        </svg>
       </div>
     </div>
   );
@@ -243,6 +349,8 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                 {data.latestFluencyScore != null && (
                   <FluencyCard score={data.latestFluencyScore} />
                 )}
+
+                <FluencyChart history={data.fluencyHistory ?? []} />
 
                 {data.recentSummary ? (
                   <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">

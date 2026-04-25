@@ -96,6 +96,17 @@ export async function getLatestFluencyScore(userId: number): Promise<number | nu
   return parseFloat(result.rows[0].fluency_score);
 }
 
+export async function getFluencyHistory(userId: number): Promise<Array<{ date: string; score: number }>> {
+  const result = await pool.query<{ date: string; score: string }>(
+    `SELECT DATE(created_at) AS date, fluency_score AS score
+     FROM session_summaries
+     WHERE user_id = $1 AND fluency_score IS NOT NULL
+     ORDER BY created_at ASC`,
+    [userId]
+  );
+  return result.rows.map((r) => ({ date: r.date, score: parseFloat(r.score) }));
+}
+
 export async function getMostRecentSessionId(userId: number): Promise<number | null> {
   const result = await pool.query<{ id: number }>(
     `SELECT id FROM session_summaries WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
