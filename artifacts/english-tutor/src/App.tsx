@@ -285,6 +285,7 @@ export default function App() {
   const [milestoneStreak, setMilestoneStreak] = useState<number | null>(null);
   const [vadWarning, setVadWarning] = useState(false);
   const vadWarningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [showAudioPrompt, setShowAudioPrompt] = useState(false);
   const shownMilestonesRef = useRef<Set<number>>(new Set());
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -396,6 +397,16 @@ export default function App() {
     isAiSpeakingRef.current = false;
   }, []);
 
+  const handleResumeAudio = useCallback(async () => {
+    if (!audioCtxRef.current) return;
+    try {
+      await audioCtxRef.current.resume();
+    } catch {}
+    if (audioCtxRef.current.state === "running") {
+      setShowAudioPrompt(false);
+    }
+  }, []);
+
   const enqueueAiAudio = useCallback(
     async (base64Data: string, mimeType?: string) => {
       if (!audioCtxRef.current || !masterGainRef.current) return;
@@ -405,10 +416,14 @@ export default function App() {
         try {
           await audioCtxRef.current.resume();
         } catch {
+          setShowAudioPrompt(true);
           return;
         }
       }
-      if (audioCtxRef.current.state !== "running") return;
+      if (audioCtxRef.current.state !== "running") {
+        setShowAudioPrompt(true);
+        return;
+      }
 
       const float32Data = decodeGeminiAudio(base64Data);
 
@@ -502,6 +517,7 @@ export default function App() {
     setCorrectionPrompt(null);
     setShowMobileFeedback(false);
     setVadWarning(false);
+    setShowAudioPrompt(false);
     if (vadWarningTimerRef.current) { clearTimeout(vadWarningTimerRef.current); vadWarningTimerRef.current = null; }
     if (showError) {
       setSessionState("error");
@@ -1672,6 +1688,21 @@ export default function App() {
 
         {sessionState === "error" && <p className="text-xs text-red-400/70 px-4 break-words max-w-full">{statusText}</p>}
       </div>
+
+      {showAudioPrompt && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-5 py-3 rounded-full bg-amber-500/90 backdrop-blur-sm shadow-lg shadow-amber-900/40 border border-amber-400/30 animate-fade-slide-in">
+          <svg className="w-4 h-4 text-amber-900 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072M12 9.75v4.5m0 0a2.25 2.25 0 100-4.5 2.25 2.25 0 000 4.5z" />
+          </svg>
+          <span className="text-sm font-semibold text-amber-950 whitespace-nowrap">Audio paused by browser</span>
+          <button
+            onClick={handleResumeAudio}
+            className="ml-1 px-3 py-1 rounded-full bg-amber-950 text-amber-100 text-xs font-bold hover:bg-amber-900 active:scale-95 transition-all focus:outline-none focus:ring-2 focus:ring-amber-300"
+          >
+            Tap to resume
+          </button>
+        </div>
+      )}
 
       {isActive && (
         <>
