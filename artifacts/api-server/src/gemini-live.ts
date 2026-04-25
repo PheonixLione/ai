@@ -232,6 +232,35 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     // Facts saved via save_user_memory this session — used for auto-summary on disconnect
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
 
+    // Guard: true while activityStart has been forwarded to Gemini and activityEnd has not yet been sent
+    let activitySignalSent = false;
+
+    // Rolling event trail — last 30 state transitions for 1007 post-mortem diagnosis
+    const EVENT_TRAIL_SIZE = 30;
+    const eventTrail: Array<{ ts: number; event: string; state: Record<string, unknown> }> = [];
+
+    function trailPush(event: string, extra?: Record<string, unknown>) {
+      const entry = {
+        ts: Date.now(),
+        event,
+        state: {
+          sessionReady,
+          inActivityWindow,
+          activitySignalSent,
+          turnInterrupted,
+          aiSpeaking,
+          geminiAlive: geminiSession !== null,
+          ...extra,
+        },
+      };
+      eventTrail.push(entry);
+      if (eventTrail.length > EVENT_TRAIL_SIZE) eventTrail.shift();
+    }
+
+    // Heartbeat state
+    let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
+    let pongDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+
     // Load stored memories, recent summaries, fluency score, and session vocabulary word before session setup
     let userMemories: Array<{ key: string; value: string }> = [];
     let recentSummaries: string[] = [];
@@ -256,26 +285,31 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     }
 
     function setInterrupted() {
+      const before = turnInterrupted;
       turnInterrupted = true;
-      logger.info("interrupt set — dropping Gemini audio");
+      logger.info({ ts: Date.now(), before, after: true }, "interrupt set — dropping Gemini audio");
+      trailPush("interrupt");
       if (interruptTimeout) clearTimeout(interruptTimeout);
       interruptTimeout = setTimeout(() => {
         if (turnInterrupted) {
-          logger.warn("interrupt timeout — releasing interrupt gate");
+          logger.warn({ ts: Date.now() }, "interrupt timeout — releasing interrupt gate");
           turnInterrupted = false;
           interruptTimeout = null;
+          trailPush("interrupt-timeout-released");
         }
       }, 8000);
     }
 
     function clearInterrupted(reason: string) {
       if (turnInterrupted || interruptTimeout) {
+        const before = turnInterrupted;
         turnInterrupted = false;
         if (interruptTimeout) {
           clearTimeout(interruptTimeout);
           interruptTimeout = null;
         }
-        logger.info({ reason }, "interrupt cleared");
+        logger.info({ ts: Date.now(), reason, before, after: false }, "interrupt cleared");
+        trailPush("interrupt-cleared", { reason });
       }
     }
 
@@ -284,8 +318,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       if (turnInterrupted) return;
       if (!inActivityWindow) return;
 
+      const ts = Date.now();
+      const bytes = raw.length;
       const base64Audio = raw.toString("base64");
-      logSend("audio-chunk", { audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio.slice(0, 20) + "…" } });
+      logger.debug({ ts, bytes, inActivityWindow, turnInterrupted, sessionReady }, "audio-chunk → Gemini");
       geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio } });
     }
 
@@ -415,21 +451,32 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                   }
 
                   // Trigger the initial AI greeting
-                  logger.info("Sending greeting trigger (activityStart + audio + activityEnd)");
+                  logger.info({ ts: Date.now(), event: "greeting-activityStart", before: { activitySignalSent: false }, after: { activitySignalSent: true } }, "Sending greeting trigger (activityStart + audio + activityEnd)");
+                  activitySignalSent = true;
+                  trailPush("greeting-activityStart");
                   logSend("greeting-activityStart", { activityStart: {} });
                   geminiSession!.sendRealtimeInput({ activityStart: {} });
+                  if (clientWs.readyState === NodeWS.OPEN) {
+                    clientWs.send(JSON.stringify({ type: "activityState", active: true }));
+                  }
 
                   const triggerBuf = Buffer.alloc(3200, 0); // 100ms silence at 16kHz 16-bit
                   for (let i = 0; i < 1600; i++) {
                     triggerBuf.writeInt16LE(Math.floor((Math.random() - 0.5) * 500), i * 2);
                   }
-                  logSend("greeting-audio", { audio: { mimeType: "audio/pcm;rate=16000" } });
+                  logger.debug({ ts: Date.now(), bytes: triggerBuf.length }, "greeting-audio → Gemini");
                   geminiSession!.sendRealtimeInput({
                     audio: { mimeType: "audio/pcm;rate=16000", data: triggerBuf.toString("base64") },
                   });
 
+                  logger.info({ ts: Date.now(), event: "greeting-activityEnd", before: { activitySignalSent: true }, after: { activitySignalSent: false } }, "state: greeting-activityEnd");
+                  activitySignalSent = false;
+                  trailPush("greeting-activityEnd");
                   logSend("greeting-activityEnd", { activityEnd: {} });
                   geminiSession!.sendRealtimeInput({ activityEnd: {} });
+                  if (clientWs.readyState === NodeWS.OPEN) {
+                    clientWs.send(JSON.stringify({ type: "activityState", active: false }));
+                  }
 
                   if (clientWs.readyState === NodeWS.OPEN) {
                     clientWs.send(JSON.stringify({ type: "ready", userId: userId ?? null }));
@@ -462,8 +509,16 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                   }
 
                   if (serverContent.turnComplete) {
+                    const beforeAiSpeaking = aiSpeaking;
+                    const beforeInterrupted = turnInterrupted;
                     aiSpeaking = false;
-                    logger.info("turnComplete received from Gemini");
+                    logger.info({
+                      ts: Date.now(),
+                      event: "turnComplete",
+                      before: { aiSpeaking: beforeAiSpeaking, turnInterrupted: beforeInterrupted, inActivityWindow, activitySignalSent },
+                      after: { aiSpeaking: false },
+                    }, "state: turnComplete received from Gemini");
+                    trailPush("turnComplete");
                     clearInterrupted("turnComplete");
                     if (clientWs.readyState === NodeWS.OPEN) {
                       clientWs.send(JSON.stringify({ type: "turnComplete" }));
@@ -586,8 +641,31 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             },
 
             onclose: (e: CloseEvent) => {
-              logger.info({ code: e.code, reason: e.reason }, "Gemini Live session closed");
+              const isAbnormal = e.code !== 1000 && e.code !== 1001;
+              if (isAbnormal) {
+                logger.error(
+                  { code: e.code, reason: e.reason, trailLength: eventTrail.length, trail: eventTrail },
+                  "Gemini Live session closed abnormally — event trail follows"
+                );
+              } else {
+                logger.info({ code: e.code, reason: e.reason }, "Gemini Live session closed");
+              }
               geminiSession = null;
+              sessionReady = false;
+              activitySignalSent = false;
+              inActivityWindow = false;
+              if (heartbeatInterval) {
+                clearInterval(heartbeatInterval);
+                heartbeatInterval = null;
+              }
+              if (pongDeadlineTimer) {
+                clearTimeout(pongDeadlineTimer);
+                pongDeadlineTimer = null;
+              }
+              if (interruptTimeout) {
+                clearTimeout(interruptTimeout);
+                interruptTimeout = null;
+              }
               if (clientWs.readyState === NodeWS.OPEN) {
                 clientWs.send(JSON.stringify({ type: "error", message: `Gemini session closed (${e.code}): ${e.reason}` }));
                 clientWs.close();
@@ -607,6 +685,28 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     }
 
     connectToGemini();
+
+    // Ping/pong heartbeat — detect dead connections within ~30 seconds.
+    // Ping is sent every 20s. Each ping starts a 10s deadline timer; if the
+    // pong doesn't arrive within that window the connection is closed.
+    heartbeatInterval = setInterval(() => {
+      if (clientWs.readyState !== NodeWS.OPEN) {
+        clearInterval(heartbeatInterval!);
+        heartbeatInterval = null;
+        return;
+      }
+      // Set a 10s deadline — closed if no pong arrives in time
+      pongDeadlineTimer = setTimeout(() => {
+        pongDeadlineTimer = null;
+        logger.warn({ ts: Date.now() }, "Heartbeat: no pong received within 10s — closing dead connection");
+        clientWs.close(1000, "heartbeat timeout");
+        if (heartbeatInterval) {
+          clearInterval(heartbeatInterval);
+          heartbeatInterval = null;
+        }
+      }, 10000);
+      clientWs.ping();
+    }, 20000);
 
     clientWs.on("message", (data: Buffer, isBinary: boolean) => {
       if (!geminiSession) return;
@@ -634,28 +734,58 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           }
         } else if (msg.type === "activityStart") {
           if (!sessionReady) return;
+          if (activitySignalSent) {
+            logger.warn({ ts: Date.now(), inActivityWindow, activitySignalSent }, "activityStart skipped — duplicate signal (already in activity window)");
+            trailPush("activityStart-DUPLICATE-SKIPPED");
+            return;
+          }
+          const beforeInActivity = inActivityWindow;
           inActivityWindow = true;
+          activitySignalSent = true;
+          logger.info({ ts: Date.now(), event: "activityStart", before: { inActivityWindow: beforeInActivity, activitySignalSent: false }, after: { inActivityWindow: true, activitySignalSent: true } }, "state: activityStart");
           clearInterrupted("activityStart");
+          trailPush("activityStart");
           if (geminiSession) {
             logSend("activity-start", { activityStart: {} });
             geminiSession.sendRealtimeInput({ activityStart: {} });
+            if (clientWs.readyState === NodeWS.OPEN) {
+              clientWs.send(JSON.stringify({ type: "activityState", active: true }));
+            }
           }
         } else if (msg.type === "activityEnd") {
           if (!sessionReady) return;
+          if (!activitySignalSent) {
+            logger.warn({ ts: Date.now(), inActivityWindow, activitySignalSent }, "activityEnd skipped — no matching activityStart was sent");
+            trailPush("activityEnd-SKIPPED-no-start");
+            return;
+          }
+          const beforeInActivity = inActivityWindow;
           inActivityWindow = false;
+          activitySignalSent = false;
+          logger.info({ ts: Date.now(), event: "activityEnd", before: { inActivityWindow: beforeInActivity, activitySignalSent: true }, after: { inActivityWindow: false, activitySignalSent: false } }, "state: activityEnd");
+          trailPush("activityEnd");
           if (geminiSession) {
             logSend("activity-end", { activityEnd: {} });
             geminiSession.sendRealtimeInput({ activityEnd: {} });
+            if (clientWs.readyState === NodeWS.OPEN) {
+              clientWs.send(JSON.stringify({ type: "activityState", active: false }));
+            }
           }
         } else if (msg.type === "end_of_turn") {
+          const beforeInActivity = inActivityWindow;
+          const beforeSignalSent = activitySignalSent;
           inActivityWindow = false;
+          activitySignalSent = false;
+          logger.info({ ts: Date.now(), event: "end_of_turn", before: { inActivityWindow: beforeInActivity, activitySignalSent: beforeSignalSent }, after: { inActivityWindow: false, activitySignalSent: false } }, "state: end_of_turn");
           clearInterrupted("end_of_turn");
+          trailPush("end_of_turn");
           if (geminiSession) {
             logSend("activity-end (end_of_turn)", { activityEnd: {} });
             geminiSession.sendRealtimeInput({ activityEnd: {} });
           }
         } else if (msg.type === "text") {
           clearInterrupted("new text turn");
+          trailPush("text-turn");
           if (geminiSession) {
             logSend("text-turn", { text: msg.text });
             geminiSession.sendRealtimeInput({ text: String(msg.text ?? "") });
@@ -665,15 +795,32 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     });
 
     clientWs.on("close", async (code) => {
-      logger.info({ code }, "Browser client disconnected");
+      logger.info({ code, ts: Date.now() }, "Browser client disconnected");
+      trailPush("client-close", { code });
+
+      // Clear all timers and null out geminiSession FIRST — before any async work —
+      // so that no late-arriving audio or signals can reach a closing session.
+      if (heartbeatInterval) {
+        clearInterval(heartbeatInterval);
+        heartbeatInterval = null;
+      }
+      if (pongDeadlineTimer) {
+        clearTimeout(pongDeadlineTimer);
+        pongDeadlineTimer = null;
+      }
       if (interruptTimeout) {
         clearTimeout(interruptTimeout);
         interruptTimeout = null;
       }
-      if (geminiSession) {
-        geminiSession.close();
-        geminiSession = null;
+      const sessionToClose = geminiSession;
+      geminiSession = null;
+      sessionReady = false;
+      activitySignalSent = false;
+      inActivityWindow = false;
+      if (sessionToClose) {
+        sessionToClose.close();
       }
+
       // Always record this session so weekly activity dots are accurate
       if (userId) {
         try {
@@ -706,10 +853,33 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     });
 
     clientWs.on("error", (err) => {
-      logger.error({ err }, "Browser WebSocket error");
-      if (geminiSession) {
-        geminiSession.close();
-        geminiSession = null;
+      logger.error({ err, ts: Date.now() }, "Browser WebSocket error");
+      if (heartbeatInterval) {
+        clearInterval(heartbeatInterval);
+        heartbeatInterval = null;
+      }
+      if (pongDeadlineTimer) {
+        clearTimeout(pongDeadlineTimer);
+        pongDeadlineTimer = null;
+      }
+      if (interruptTimeout) {
+        clearTimeout(interruptTimeout);
+        interruptTimeout = null;
+      }
+      const sessionToClose = geminiSession;
+      geminiSession = null;
+      sessionReady = false;
+      activitySignalSent = false;
+      inActivityWindow = false;
+      if (sessionToClose) {
+        sessionToClose.close();
+      }
+    });
+
+    clientWs.on("pong", () => {
+      if (pongDeadlineTimer) {
+        clearTimeout(pongDeadlineTimer);
+        pongDeadlineTimer = null;
       }
     });
   });
