@@ -355,7 +355,6 @@ export default function App() {
   }, [checkOnboardingStatus, fetchStreakData]);
 
   const handleLogout = useCallback(() => {
-    const storedUserId = localStorage.getItem("auth_user_id");
     localStorage.removeItem("auth_token");
     localStorage.removeItem("auth_username");
     localStorage.removeItem("auth_user_id");
@@ -534,7 +533,7 @@ export default function App() {
           clearTimeout(connTimeoutRef.current);
           connTimeoutRef.current = null;
         }
-        // Persist the server-assigned userId for stable session-token keying
+        // Persist the server-assigned userId so it is available across the session
         const serverUserId = msg.userId as number | null | undefined;
         if (serverUserId != null) {
           localStorage.setItem("auth_user_id", String(serverUserId));
