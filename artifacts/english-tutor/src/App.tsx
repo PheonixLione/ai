@@ -819,13 +819,15 @@ export default function App() {
           }
         }
 
-        const downsampled = downsampleBuffer(input, audioCtx.sampleRate, 16000);
-        const int16Data = new Int16Array(downsampled.length);
-        for (let i = 0; i < downsampled.length; i++) {
-          const s = Math.max(-1, Math.min(1, downsampled[i]));
-          int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        if (!isBargeInActiveRef.current) {
+          const downsampled = downsampleBuffer(input, audioCtx.sampleRate, 16000);
+          const int16Data = new Int16Array(downsampled.length);
+          for (let i = 0; i < downsampled.length; i++) {
+            const s = Math.max(-1, Math.min(1, downsampled[i]));
+            int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+          }
+          wsRef.current.send(int16Data.buffer);
         }
-        wsRef.current.send(int16Data.buffer);
       };
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
