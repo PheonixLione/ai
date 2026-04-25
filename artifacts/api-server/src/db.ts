@@ -227,6 +227,17 @@ export async function getLatestFluencyScore(userId: number): Promise<LatestFluen
   };
 }
 
+export async function getEarliestFluencyScore(userId: number): Promise<number | null> {
+  const result = await pool.query<{ fluency_score: string }>(
+    `SELECT fluency_score FROM session_summaries
+     WHERE user_id = $1 AND fluency_score IS NOT NULL
+     ORDER BY created_at ASC LIMIT 1`,
+    [userId]
+  );
+  if (result.rows.length === 0) return null;
+  return parseFloat(result.rows[0].fluency_score);
+}
+
 export async function getFluencyHistory(userId: number): Promise<Array<{ date: string; score: number }>> {
   const result = await pool.query<{ date: string; score: string }>(
     `SELECT DATE(created_at) AS date, fluency_score AS score

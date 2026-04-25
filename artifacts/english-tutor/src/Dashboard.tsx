@@ -45,6 +45,7 @@ type DashboardData = {
   recentErrors: RecentError[];
   recentSummary: string | null;
   latestFluencyScore: number | null;
+  earliestFluencyScore: number | null;
   currentStreak: number;
   longestStreak: number;
   weekActivity: boolean[];
@@ -72,7 +73,7 @@ function StatCard({ label, value, icon }: { label: string; value: string | numbe
   );
 }
 
-function FluencyCard({ score }: { score: number }) {
+function FluencyCard({ score, earliestScore }: { score: number; earliestScore: number | null }) {
   const pct = ((score - 1) / 9) * 100;
   const label =
     score <= 3 ? "Beginner" :
@@ -82,6 +83,10 @@ function FluencyCard({ score }: { score: number }) {
     score <= 3 ? "from-rose-500 to-orange-500" :
     score <= 6 ? "from-amber-500 to-yellow-400" :
     "from-emerald-500 to-teal-400";
+
+  const improvement = earliestScore != null && earliestScore !== score
+    ? parseFloat((score - earliestScore).toFixed(1))
+    : null;
 
   return (
     <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
@@ -105,6 +110,19 @@ function FluencyCard({ score }: { score: number }) {
         </span>
         <span>Advanced</span>
       </div>
+      {improvement != null && (
+        <div className={`flex items-center gap-2 pt-1 border-t border-white/10 ${improvement >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+          <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            {improvement >= 0
+              ? <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+              : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 17h8m0 0V9m0 8l-8-8-4 4-6-6" />
+            }
+          </svg>
+          <span className="text-xs font-semibold">
+            {improvement >= 0 ? "+" : ""}{improvement} points since your first session
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -407,7 +425,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                 )}
 
                 {data.latestFluencyScore != null && (
-                  <FluencyCard score={data.latestFluencyScore} />
+                  <FluencyCard score={data.latestFluencyScore} earliestScore={data.earliestFluencyScore ?? null} />
                 )}
 
                 {data.fluencyBreakdown != null && (

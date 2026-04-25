@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger";
 import { JWT_SECRET } from "./auth";
-import { getLatestFluencyScore, getFluencyHistory } from "../db";
+import { getLatestFluencyScore, getEarliestFluencyScore, getFluencyHistory } from "../db";
 
 const router = Router();
 
@@ -55,7 +55,7 @@ router.get("/dashboard", async (req, res) => {
   const tz = sanitizeTimezone(req.query["tz"]);
 
   try {
-    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, wordsLearnedResult, streakResult, weekActivityResult, activityHistoryResult, latestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
+    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, wordsLearnedResult, streakResult, weekActivityResult, activityHistoryResult, latestFluencyScore, earliestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
       pool.query<{ id: number; summary: string; created_at: string }>(
         `SELECT id, summary, created_at FROM session_summaries
          WHERE user_id = $1 ORDER BY created_at DESC`,
@@ -101,6 +101,7 @@ router.get("/dashboard", async (req, res) => {
         [userId]
       ),
       getLatestFluencyScore(userId),
+      getEarliestFluencyScore(userId),
       getFluencyHistory(userId),
       pool.query<{ total_sessions: string }>(
         `SELECT COUNT(*) AS total_sessions FROM session_logs WHERE user_id = $1`,
@@ -146,7 +147,7 @@ router.get("/dashboard", async (req, res) => {
       return practicedDates.has(dateStr);
     });
 
-    logger.info({ userId, tz, totalSessions, totalCorrections, wordsLearned, currentStreak, latestFluencyScore, fluencyHistory }, "Dashboard data fetched");
+    logger.info({ userId, tz, totalSessions, totalCorrections, wordsLearned, currentStreak, latestFluencyScore, earliestFluencyScore }, "Dashboard data fetched");
 
     res.json({
       totalSessions,
@@ -166,6 +167,7 @@ router.get("/dashboard", async (req, res) => {
         sentenceLength: latestFluencyScore.sentenceScore,
         vocabulary: latestFluencyScore.vocabScore,
       } : null,
+      earliestFluencyScore,
       fluencyHistory,
     });
   } catch (err) {
