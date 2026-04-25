@@ -301,6 +301,7 @@ export default function App() {
   const isMicActiveRef = useRef(false);
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
+  const isBargeInActiveRef = useRef(false);
   const connTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const assessmentTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -456,6 +457,7 @@ export default function App() {
   const stopSession = useCallback((showError?: { message: string }) => {
     sessionActiveRef.current = false;
     isMicActiveRef.current = false;
+    isBargeInActiveRef.current = false;
 
     if (connTimeoutRef.current) {
       clearTimeout(connTimeoutRef.current);
@@ -537,6 +539,27 @@ export default function App() {
     setSessionState("listening");
     setStatusText("Speak now...");
   }, [stopAiAudio]);
+
+  const handleBargeInStart = useCallback(() => {
+    if (!sessionActiveRef.current) return;
+    if (isBargeInActiveRef.current) return;
+    isBargeInActiveRef.current = true;
+    stopAiAudio();
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "bargeInStart" }));
+    }
+    setSessionState("listening");
+    setStatusText("Hold to speak — release when done");
+  }, [stopAiAudio]);
+
+  const handleBargeInEnd = useCallback(() => {
+    if (!isBargeInActiveRef.current) return;
+    isBargeInActiveRef.current = false;
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "bargeInEnd" }));
+    }
+    setStatusText("Speak naturally — pause when done");
+  }, []);
 
   const handleMessage = useCallback(
     (event: MessageEvent) => {
@@ -754,34 +777,36 @@ export default function App() {
           setMicRmsDebug(rms);
         }
 
-        if (rms > SPEECH_THRESHOLD) {
-          silenceFrames = 0;
-          if (!isSpeaking) {
-            isSpeaking = true;
-            speechFrameCount = 0;
-            console.log("ACTIVITY START — rms:", rms.toFixed(4));
-            // Track pause duration: time since last speech end
-            const lastEnd = fluencySignalsRef.current.lastActivityEndMs;
-            if (lastEnd !== null) {
-              const pauseMs = Date.now() - lastEnd;
-              // Only track pauses < 30s (avoid counting long idle gaps)
-              if (pauseMs < 30000) {
-                fluencySignalsRef.current.pauseMs.push(pauseMs);
-              }
-            }
-            wsRef.current.send(JSON.stringify({ type: "activityStart" }));
-          } else {
-            speechFrameCount++;
-          }
-        } else if (isSpeaking) {
-          silenceFrames++;
-          if (silenceFrames >= SILENCE_FRAMES_TO_END && speechFrameCount >= MIN_SPEECH_FRAMES) {
-            isSpeaking = false;
+        if (!isBargeInActiveRef.current) {
+          if (rms > SPEECH_THRESHOLD) {
             silenceFrames = 0;
-            speechFrameCount = 0;
-            fluencySignalsRef.current.lastActivityEndMs = Date.now();
-            console.log("ACTIVITY END — silence frames:", SILENCE_FRAMES_TO_END);
-            wsRef.current.send(JSON.stringify({ type: "activityEnd" }));
+            if (!isSpeaking) {
+              isSpeaking = true;
+              speechFrameCount = 0;
+              console.log("ACTIVITY START — rms:", rms.toFixed(4));
+              // Track pause duration: time since last speech end
+              const lastEnd = fluencySignalsRef.current.lastActivityEndMs;
+              if (lastEnd !== null) {
+                const pauseMs = Date.now() - lastEnd;
+                // Only track pauses < 30s (avoid counting long idle gaps)
+                if (pauseMs < 30000) {
+                  fluencySignalsRef.current.pauseMs.push(pauseMs);
+                }
+              }
+              wsRef.current.send(JSON.stringify({ type: "activityStart" }));
+            } else {
+              speechFrameCount++;
+            }
+          } else if (isSpeaking) {
+            silenceFrames++;
+            if (silenceFrames >= SILENCE_FRAMES_TO_END && speechFrameCount >= MIN_SPEECH_FRAMES) {
+              isSpeaking = false;
+              silenceFrames = 0;
+              speechFrameCount = 0;
+              fluencySignalsRef.current.lastActivityEndMs = Date.now();
+              console.log("ACTIVITY END — silence frames:", SILENCE_FRAMES_TO_END);
+              wsRef.current.send(JSON.stringify({ type: "activityEnd" }));
+            }
           }
         }
 
@@ -1541,11 +1566,28 @@ export default function App() {
                 </svg>
               </button>
             )}
+            {sessionState === "listening" && (
+              <button
+                onPointerDown={handleBargeInStart}
+                onPointerUp={handleBargeInEnd}
+                onPointerLeave={handleBargeInEnd}
+                onTouchStart={(e) => { e.preventDefault(); handleBargeInStart(); }}
+                onTouchEnd={(e) => { e.preventDefault(); handleBargeInEnd(); }}
+                className="w-16 h-16 md:w-20 md:h-20 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none bg-indigo-600 hover:bg-indigo-500 ring-indigo-400"
+              >
+                <svg className="w-7 h-7 md:w-8 md:h-8 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+                </svg>
+              </button>
+            )}
             <p className="text-xs text-indigo-300/70 select-none">
               {sessionState === "ai-speaking" ? "Tap to interrupt" : sessionState === "listening" ? "Speak naturally — pause when done" : "Connecting..."}
             </p>
             {sessionState === "ai-speaking" && (
               <p className="hidden md:block text-xs text-indigo-400/50 select-none">Press Space to interrupt</p>
+            )}
+            {sessionState === "listening" && (
+              <p className="text-xs text-indigo-400/50 select-none">Hold mic button to jump in</p>
             )}
             <button onClick={() => stopSession()}
               className="px-8 py-4 md:py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900 min-h-[48px]">
