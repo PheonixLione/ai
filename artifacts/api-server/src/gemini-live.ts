@@ -3,7 +3,7 @@ import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
 import jwt from "jsonwebtoken";
 import { logger } from "./lib/logger";
-import { logGrammarError, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak } from "./db";
+import { logGrammarError, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore } from "./db";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
@@ -72,10 +72,38 @@ const SCENARIO_ROLES: Record<string, string> = {
     "Let topics evolve naturally — follow the user's lead.",
 };
 
+function buildFluencyBlock(fluencyScore: number | null): string {
+  if (fluencyScore == null) return "";
+
+  let guidance: string;
+  if (fluencyScore <= 3) {
+    guidance =
+      "This user is a BEGINNER (level 1–3). Use very simple vocabulary and short sentences. " +
+      "Speak slowly and clearly. Avoid idioms and complex grammar. " +
+      "Explain any unusual words immediately. Be extra patient and encouraging.";
+  } else if (fluencyScore <= 6) {
+    guidance =
+      "This user is at an INTERMEDIATE level (level 4–6). Use everyday vocabulary at a natural conversational pace. " +
+      "You may introduce occasional idioms with a brief explanation. " +
+      "Sentences can be moderate length. Keep corrections warm and constructive.";
+  } else {
+    guidance =
+      "This user is at an ADVANCED level (level 7–10). Speak at full natural speed with rich vocabulary. " +
+      "Feel free to use idioms, phrasal verbs, and nuanced expressions without explanation. " +
+      "Challenge them with more complex structures and varied sentence patterns.";
+  }
+
+  return (
+    `\n\nUSER FLUENCY LEVEL: ${fluencyScore}/10\n` +
+    `${guidance}`
+  );
+}
+
 function buildSystemInstruction(
   scenario: string | null,
   memories: Array<{ key: string; value: string }> = [],
-  summaries: string[] = []
+  summaries: string[] = [],
+  fluencyScore: number | null = null
 ): string {
   const scenarioBlock = SCENARIO_ROLES[scenario ?? ""] ?? SCENARIO_ROLES["casual_chat"];
 
@@ -92,7 +120,9 @@ function buildSystemInstruction(
     memoryBlock += "\n\nGreet the user by name if you know it and weave in their interests naturally.";
   }
 
-  return `${COACH_ARIA_CORE}\n\n${scenarioBlock}${memoryBlock}`;
+  const fluencyBlock = buildFluencyBlock(fluencyScore);
+
+  return `${COACH_ARIA_CORE}\n\n${scenarioBlock}${memoryBlock}${fluencyBlock}`;
 }
 
 // Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
@@ -155,16 +185,18 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     // Facts saved via save_user_memory this session — used for auto-summary on disconnect
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
 
-    // Load stored memories and recent summaries for this user before session setup
+    // Load stored memories, recent summaries, and fluency score for this user before session setup
     let userMemories: Array<{ key: string; value: string }> = [];
     let recentSummaries: string[] = [];
+    let userFluencyScore: number | null = null;
     if (userId) {
       try {
-        [userMemories, recentSummaries] = await Promise.all([
+        [userMemories, recentSummaries, userFluencyScore] = await Promise.all([
           getUserMemories(userId),
           getRecentSummaries(userId, 3),
+          getLatestFluencyScore(userId),
         ]);
-        logger.info({ userId, memories: userMemories.length, summaries: recentSummaries.length }, "User context loaded");
+        logger.info({ userId, memories: userMemories.length, summaries: recentSummaries.length, userFluencyScore }, "User context loaded");
       } catch (err) {
         logger.warn({ err }, "Failed to load user memories — starting fresh");
       }
@@ -224,10 +256,11 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             model: "models/gemini-3.1-flash-live-preview",
             ...(resumptionToken ? { sessionResumption: { handle: resumptionToken } } : {}),
             systemInstruction: {
-              parts: [{ text: buildSystemInstruction(scenario, userMemories, recentSummaries) }],
+              parts: [{ text: buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore) }],
             },
             generationConfig: {
               responseModalities: ["AUDIO"],
+              inputAudioTranscription: {},
             },
             realtimeInputConfig: {
               automaticActivityDetection: {
@@ -365,6 +398,14 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             clearInterrupted("turnComplete");
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "turnComplete" }));
+            }
+          }
+
+          // Forward input transcription (user's speech-to-text) to the client
+          const inputTranscription = serverContent.inputTranscription as { text?: string; final?: boolean } | undefined;
+          if (inputTranscription?.text && inputTranscription.final !== false) {
+            if (clientWs.readyState === NodeWS.OPEN) {
+              clientWs.send(JSON.stringify({ type: "transcript", text: inputTranscription.text }));
             }
           }
         }

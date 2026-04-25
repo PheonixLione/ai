@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger";
 import { JWT_SECRET } from "./auth";
+import { getLatestFluencyScore } from "../db";
 
 const router = Router();
 
@@ -33,7 +34,7 @@ router.get("/dashboard", async (req, res) => {
   }
 
   try {
-    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult] = await Promise.all([
+    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, latestFluencyScore] = await Promise.all([
       pool.query<{ id: number; summary: string; created_at: string }>(
         `SELECT id, summary, created_at FROM session_summaries
          WHERE user_id = $1 ORDER BY created_at DESC`,
@@ -66,6 +67,7 @@ router.get("/dashboard", async (req, res) => {
            AND created_at < date_trunc('week', CURRENT_DATE) + INTERVAL '7 days'`,
         [userId]
       ),
+      getLatestFluencyScore(userId),
     ]);
 
     const sessions = sessionsResult.rows;
@@ -89,7 +91,7 @@ router.get("/dashboard", async (req, res) => {
       return practicedDates.has(dateStr);
     });
 
-    logger.info({ userId, sessions: sessions.length, totalCorrections, currentStreak }, "Dashboard data fetched");
+    logger.info({ userId, sessions: sessions.length, totalCorrections, currentStreak, latestFluencyScore }, "Dashboard data fetched");
 
     res.json({
       totalSessions: sessions.length,
@@ -101,6 +103,7 @@ router.get("/dashboard", async (req, res) => {
       currentStreak,
       longestStreak,
       weekActivity,
+      latestFluencyScore,
     });
   } catch (err) {
     logger.error({ err }, "Dashboard query failed");

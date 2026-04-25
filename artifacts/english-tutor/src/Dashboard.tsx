@@ -29,6 +29,7 @@ type DashboardData = {
   topMistakes: MistakeType[];
   recentErrors: RecentError[];
   recentSummary: string | null;
+  latestFluencyScore: number | null;
 };
 
 function formatDate(iso: string): string {
@@ -45,6 +46,43 @@ function StatCard({ label, value, icon }: { label: string; value: string | numbe
       <div className="min-w-0">
         <p className="text-2xl font-bold text-white leading-none">{value}</p>
         <p className="text-xs text-indigo-300/70 mt-1 font-medium">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+function FluencyCard({ score }: { score: number }) {
+  const pct = ((score - 1) / 9) * 100;
+  const label =
+    score <= 3 ? "Beginner" :
+    score <= 6 ? "Intermediate" :
+    "Advanced";
+  const color =
+    score <= 3 ? "from-rose-500 to-orange-500" :
+    score <= 6 ? "from-amber-500 to-yellow-400" :
+    "from-emerald-500 to-teal-400";
+
+  return (
+    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-white">Your Current Level</h2>
+        <div className="flex items-baseline gap-1">
+          <span className="text-2xl font-bold text-white">{score}</span>
+          <span className="text-xs text-white/40">/10</span>
+        </div>
+      </div>
+      <div className="h-3 rounded-full bg-white/10 overflow-hidden">
+        <div
+          className={`h-full rounded-full bg-gradient-to-r ${color} transition-all duration-700`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="flex items-center justify-between text-xs text-white/50">
+        <span>Beginner</span>
+        <span className={`font-semibold ${score <= 3 ? "text-rose-400" : score <= 6 ? "text-amber-400" : "text-emerald-400"}`}>
+          {label}
+        </span>
+        <span>Advanced</span>
       </div>
     </div>
   );
@@ -190,6 +228,10 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
 
             {activeTab === "overview" && (
               <div className="space-y-4">
+                {data.latestFluencyScore != null && (
+                  <FluencyCard score={data.latestFluencyScore} />
+                )}
+
                 {data.recentSummary ? (
                   <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
                     <div className="flex items-center gap-2">

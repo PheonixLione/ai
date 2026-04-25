@@ -314,6 +314,14 @@ export default function App() {
     }
   }, []);
 
+  // Fluency signal accumulators
+  const fluencySignalsRef = useRef<{
+    pauseMs: number[];
+    wordCounts: number[];
+    longWordCounts: number[];
+    lastActivityEndMs: number | null;
+  }>({ pauseMs: [], wordCounts: [], longWordCounts: [], lastActivityEndMs: null });
+
   const handleAuth = useCallback((newToken: string, username: string) => {
     setToken(newToken);
     setAuthUsername(username);
@@ -499,6 +507,15 @@ export default function App() {
           original: msg.original as string ?? "",
           corrected: msg.corrected as string ?? "",
         });
+      } else if (type === "transcript") {
+        const text = (msg.text as string) ?? "";
+        const words = text.trim().split(/\s+/).filter(Boolean);
+        const wordCount = words.length;
+        const longWordCount = words.filter((w) => w.replace(/[^a-zA-Z]/g, "").length > 7).length;
+        if (wordCount > 0) {
+          fluencySignalsRef.current.wordCounts.push(wordCount);
+          fluencySignalsRef.current.longWordCounts.push(longWordCount);
+        }
       } else if (type === "session_token") {
         const sessionToken = msg.token as string | undefined;
         const storedUserId = localStorage.getItem("auth_user_id");
@@ -509,12 +526,13 @@ export default function App() {
         stopSession({ message: `Error: ${msg.message as string}` });
       }
     },
-    [enqueueAiAudio, stopSession]
+    [enqueueAiAudio, stopSession, fluencySignalsRef]
   );
 
   const startSession = useCallback(async () => {
     if (!token) return;
     try {
+      fluencySignalsRef.current = { pauseMs: [], wordCounts: [], longWordCounts: [], lastActivityEndMs: null };
       setSessionState("connecting");
       setStatusText("Connecting...");
 
@@ -579,6 +597,25 @@ export default function App() {
           handleLogout();
           return;
         }
+        // Submit fluency signals silently before stopping
+        const signals = fluencySignalsRef.current;
+        const pauseArr = signals.pauseMs;
+        const avgPauseMs = pauseArr.length > 0 ? pauseArr.reduce((a, b) => a + b, 0) / pauseArr.length : 2000;
+        const wordArr = signals.wordCounts;
+        const avgWords = wordArr.length > 0 ? wordArr.reduce((a, b) => a + b, 0) / wordArr.length : 5;
+        const totalWords = wordArr.reduce((a, b) => a + b, 0);
+        const totalLongWords = signals.longWordCounts.reduce((a, b) => a + b, 0);
+        const vocabRatio = totalWords > 0 ? totalLongWords / totalWords : 0;
+        if (wordArr.length > 0 || pauseArr.length > 0) {
+          const savedToken = localStorage.getItem("auth_token");
+          if (savedToken) {
+            fetch(`${getApiBase()}/api/sessions/fluency`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${savedToken}` },
+              body: JSON.stringify({ pauseMs: avgPauseMs, avgWords, vocabRatio }),
+            }).catch(() => {});
+          }
+        }
         if (e.code !== 1000 && sessionActiveRef.current) {
           console.warn("WebSocket Disconnected - Session Lost");
           stopSession({ message: `Disconnected (${e.code}) — please try again` });
@@ -604,6 +641,15 @@ export default function App() {
           silenceFrames = 0;
           if (!isSpeaking) {
             isSpeaking = true;
+            // Track pause duration: time since last speech end
+            const lastEnd = fluencySignalsRef.current.lastActivityEndMs;
+            if (lastEnd !== null) {
+              const pauseMs = Date.now() - lastEnd;
+              // Only track pauses < 30s (avoid counting long idle gaps)
+              if (pauseMs < 30000) {
+                fluencySignalsRef.current.pauseMs.push(pauseMs);
+              }
+            }
             wsRef.current.send(JSON.stringify({ type: "activityStart" }));
           }
         } else if (isSpeaking) {
@@ -611,6 +657,7 @@ export default function App() {
           if (silenceFrames >= SILENCE_FRAMES_END) {
             isSpeaking = false;
             silenceFrames = 0;
+            fluencySignalsRef.current.lastActivityEndMs = Date.now();
             wsRef.current.send(JSON.stringify({ type: "activityEnd" }));
           }
         }

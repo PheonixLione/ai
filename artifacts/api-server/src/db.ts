@@ -55,7 +55,39 @@ export async function initDb(): Promise<void> {
     ADD COLUMN IF NOT EXISTS last_session_date DATE
   `);
 
+  await pool.query(`
+    ALTER TABLE session_summaries
+    ADD COLUMN IF NOT EXISTS fluency_score NUMERIC(4,1)
+  `);
+
   logger.info("DB tables ready");
+}
+
+export async function saveSessionFluency(sessionSummaryId: number, score: number): Promise<void> {
+  await pool.query(
+    `UPDATE session_summaries SET fluency_score = $1 WHERE id = $2`,
+    [score, sessionSummaryId]
+  );
+  logger.info({ sessionSummaryId, score }, "Session fluency score saved");
+}
+
+export async function getLatestFluencyScore(userId: number): Promise<number | null> {
+  const result = await pool.query<{ fluency_score: string }>(
+    `SELECT fluency_score FROM session_summaries
+     WHERE user_id = $1 AND fluency_score IS NOT NULL
+     ORDER BY created_at DESC LIMIT 1`,
+    [userId]
+  );
+  if (result.rows.length === 0) return null;
+  return parseFloat(result.rows[0].fluency_score);
+}
+
+export async function getMostRecentSessionId(userId: number): Promise<number | null> {
+  const result = await pool.query<{ id: number }>(
+    `SELECT id FROM session_summaries WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,
+    [userId]
+  );
+  return result.rows[0]?.id ?? null;
 }
 
 export async function logGrammarError(
