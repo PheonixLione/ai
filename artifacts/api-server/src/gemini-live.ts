@@ -300,7 +300,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
     // keeping Gemini's audio clean. geminiPendingRaw mirrors vadPendingRaw 1-to-1 but
     // holds the originals; it is cleared on discard / flush / activityEnd just like
     // vadChunkState.vadPendingRaw.
-    const VAD_AMPLIFY_GAIN = 8;
+    const VAD_AMPLIFY_GAIN = 12;
     let geminiPendingRaw: Buffer[] = [];
 
     /** Return a new Buffer with every Int16 LE sample multiplied by `gain` and clamped. */
@@ -961,19 +961,21 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           vadChunkState.vadPendingRaw = [];
           geminiPendingRaw = [];
           inActivityWindow = false;
-          activitySignalSent = false;
-          // Guard: if VAD discarded all audio this turn, Gemini never received any
-          // audio between activityStart and activityEnd. Sending activityEnd in that
-          // state causes a 1007 "Precondition check failed" crash. Skip the send and
-          // reset state cleanly — the turn is simply abandoned.
-          if (audioChunksSentThisTurn === 0) {
-            logger.warn({ ts: Date.now(), inActivityWindow: beforeInActivity }, "activityEnd skipped — no audio was forwarded to Gemini this turn (VAD discarded all chunks)");
-            trailPush("activityEnd-SKIPPED-no-audio-sent");
+          // Guard: only skip activityEnd if activityStart was never forwarded to Gemini
+          // this turn AND zero audio was sent — a truly empty turn.
+          // When activityStart was already sent (activitySignalSent = true here, before
+          // the reset below), we always forward activityEnd so Gemini's turn machinery
+          // closes gracefully even if VAD filtered all audio for this turn.
+          if (!activitySignalSent && audioChunksSentThisTurn === 0) {
+            logger.warn({ ts: Date.now(), inActivityWindow: beforeInActivity }, "activityEnd skipped — truly empty turn (activityStart was never sent to Gemini)");
+            trailPush("activityEnd-SKIPPED-no-start-no-audio");
+            activitySignalSent = false;
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "activityState", active: false }));
             }
             return;
           }
+          activitySignalSent = false;
           logger.info({ ts: Date.now(), event: "activityEnd", before: { inActivityWindow: beforeInActivity, activitySignalSent: true }, after: { inActivityWindow: false, activitySignalSent: false } }, "state: activityEnd");
           trailPush("activityEnd");
           if (geminiSession) {
