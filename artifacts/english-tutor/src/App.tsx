@@ -302,6 +302,7 @@ export default function App() {
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
   const isBargeInActiveRef = useRef(false);
+  const needsSpeechStateResetRef = useRef(false);
   const connTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const assessmentTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -555,6 +556,7 @@ export default function App() {
   const handleBargeInEnd = useCallback(() => {
     if (!isBargeInActiveRef.current) return;
     isBargeInActiveRef.current = false;
+    needsSpeechStateResetRef.current = true;
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "bargeInEnd" }));
     }
@@ -775,6 +777,13 @@ export default function App() {
         rmsUpdateCounter++;
         if (rmsUpdateCounter % 2 === 0) {
           setMicRmsDebug(rms);
+        }
+
+        if (needsSpeechStateResetRef.current) {
+          needsSpeechStateResetRef.current = false;
+          isSpeaking = false;
+          silenceFrames = 0;
+          speechFrameCount = 0;
         }
 
         if (!isBargeInActiveRef.current) {
