@@ -308,6 +308,7 @@ export default function App() {
   const assessmentTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keepAliveOscRef = useRef<OscillatorNode | null>(null);
   const pendingGreetingChunks = useRef<Array<{ base64Data: string; mimeType?: string }>>([]);
+  const isFirstChunkOfTurnRef = useRef(true);
 
   const fetchStreakData = useCallback(async (authToken: string) => {
     try {
@@ -401,6 +402,7 @@ export default function App() {
     nextPlayTimeRef.current = 0;
     turnCompleteReceivedRef.current = false;
     isAiSpeakingRef.current = false;
+    isFirstChunkOfTurnRef.current = true;
   }, []);
 
   const enqueueAiAudio = useCallback(
@@ -438,24 +440,37 @@ export default function App() {
       const buffer = audioCtxRef.current.createBuffer(1, float32Data.length, sampleRate);
       buffer.getChannelData(0).set(float32Data);
 
-      // Schedule gain at currentTime so it always overrides any prior stopAiAudio event
-      masterGainRef.current.gain.setValueAtTime(1, audioCtxRef.current.currentTime);
+      const isFirstChunkOfTurn = isFirstChunkOfTurnRef.current;
+
+      // Apply a short linear fade-in to the first buffer of each turn to eliminate
+      // the click/pop caused by a waveform jump from silence to a non-zero first sample
+      if (isFirstChunkOfTurn) {
+        const channelData = buffer.getChannelData(0);
+        const fadeFrames = Math.min(256, channelData.length); // ~10ms at 24kHz
+        for (let i = 0; i < fadeFrames; i++) {
+          channelData[i] *= i / fadeFrames;
+        }
+      }
+
+      // Ramp masterGain from its current value to 1 over 15ms — eliminates the
+      // instantaneous 0→1 gain jump that causes a click, especially after barge-in
+      const now = audioCtxRef.current.currentTime;
+      masterGainRef.current.gain.cancelScheduledValues(now);
+      masterGainRef.current.gain.setValueAtTime(masterGainRef.current.gain.value, now);
+      masterGainRef.current.gain.linearRampToValueAtTime(1, now + 0.015);
 
       const currentTime = audioCtxRef.current.currentTime;
-      const MAX_DRIFT = 0.5;      // 500ms — hard-reset threshold
-      const BUFFER_AHEAD = 0.08;  // 80ms  — re-buffer lookahead
-      const FIRST_CHUNK_BUFFER = 0.05; // 50ms — first-chunk lookahead (FIX 3)
+      const FIRST_CHUNK_BUFFER = 0.05; // 50ms — first-chunk lookahead
 
-      const isFirstChunk = nextPlayTimeRef.current === 0;
-
-      if (isFirstChunk) {
-        // FIX 3: Start almost immediately on the first chunk of a new turn
+      // Every turn now starts with nextPlayTimeRef === 0 (reset on turnComplete + stopAiAudio)
+      // so all turns use the consistent FIRST_CHUNK_BUFFER path
+      if (nextPlayTimeRef.current === 0) {
         nextPlayTimeRef.current = currentTime + FIRST_CHUNK_BUFFER;
-      } else if (nextPlayTimeRef.current < currentTime - MAX_DRIFT) {
-        // FIX 2 (large gap): Re-buffer with 80ms lookahead
-        nextPlayTimeRef.current = currentTime + BUFFER_AHEAD;
+      } else if (nextPlayTimeRef.current < currentTime - 0.5) {
+        // Safety net: stale by >500ms — re-anchor with 80ms lookahead
+        nextPlayTimeRef.current = currentTime + 0.08;
       } else if (nextPlayTimeRef.current < currentTime) {
-        // FIX 2 (small gap): Catch up with minimal 10ms padding
+        // Slightly behind — catch up with 10ms padding
         nextPlayTimeRef.current = currentTime + 0.01;
       }
 
@@ -482,6 +497,10 @@ export default function App() {
 
       source.start(nextPlayTimeRef.current);
       nextPlayTimeRef.current += buffer.duration;
+
+      if (isFirstChunkOfTurn) {
+        isFirstChunkOfTurnRef.current = false;
+      }
 
       if (!isAiSpeakingRef.current) {
         isAiSpeakingRef.current = true;
@@ -641,6 +660,8 @@ export default function App() {
         enqueueAiAudio(msg.data as string, msg.mimeType as string | undefined);
       } else if (type === "turnComplete") {
         setCorrectionPrompt(null);
+        nextPlayTimeRef.current = 0;
+        isFirstChunkOfTurnRef.current = true;
         // Ensure AudioContext is running so the mic analyser works immediately
         if (audioCtxRef.current?.state === "suspended") {
           audioCtxRef.current.resume().catch(() => {});
