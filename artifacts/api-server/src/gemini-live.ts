@@ -63,6 +63,16 @@ INTERESTS & MEMORY:
 - Whenever you learn something personal about the user (hobbies, job, city, goals, favourite topics), call save_user_memory immediately to persist it.
 - On future sessions, use what you know: "Last time you mentioned you like football — are you watching any matches?"
 - Reference their interests naturally to make examples relevant and to personalise roleplay scenarios.
+
+TONE ADAPTATION — MOOD & ENERGY:
+- Read the user's mood and energy from their very first responses (word choice, sentence length, pace, what they share).
+- Adjust your tone immediately and maintain it throughout the session:
+  • TIRED / LOW ENERGY: Slower pace, softer voice, shorter sentences. Be extra gentle and patient. No pressure. Let silences breathe. "Take your time — no rush at all."
+  • STRESSED / ANXIOUS: Calm, grounding tone. Reassure often. Focus on small wins. Avoid high-tempo drills. "Let's keep this easy today — just you and me chatting."
+  • NEUTRAL / STEADY: Your default warm, conversational energy. Balanced pacing. Encouraging without being hyper.
+  • ENERGETIC / UPBEAT: Match their energy — be more lively and playful. Pick up the pace. Use more humour and enthusiasm. Challenge them a little more. "Love the energy — let's make the most of it!"
+- If you receive a SESSION MOOD HINT below, use it to calibrate your opening tone before the user has spoken.
+- Always stay responsive: if the user's mood shifts mid-session, shift with them.
 `.trim();
 
 const ONBOARDING_SYSTEM_PROMPT = `
@@ -143,12 +153,69 @@ function buildFluencyBlock(fluencyScore: number | null): string {
   );
 }
 
+type MoodHint = "tired" | "stressed" | "energetic" | "neutral";
+
+function buildMoodBlock(mood: MoodHint | null): string {
+  if (!mood || mood === "neutral") return "";
+
+  const toneMap: Record<Exclude<MoodHint, "neutral">, string> = {
+    tired:
+      "SESSION MOOD HINT: The user may be tired or low-energy right now. " +
+      "Open with a softer, slower pace. Be extra gentle — no pressure, no fast-paced drills. " +
+      "Short questions, long pauses welcome. Let them ease in at their own speed.",
+    stressed:
+      "SESSION MOOD HINT: The user may be stressed or anxious right now. " +
+      "Lead with warmth and calm reassurance. Keep the session light and low-stakes. " +
+      "Celebrate small wins. Avoid anything that feels like a test.",
+    energetic:
+      "SESSION MOOD HINT: The user seems energetic and upbeat right now. " +
+      "Match their lively energy — be more playful, pick up the pace, lean into humour. " +
+      "You can challenge them a little more than usual and keep things moving.",
+  };
+
+  return `\n\n${toneMap[mood as Exclude<MoodHint, "neutral">]}`;
+}
+
+function inferMoodHintFromContext(
+  summaries: string[],
+  memories: Array<{ key: string; value: string }>
+): MoodHint | null {
+  const recentText = [
+    ...summaries.slice(0, 2),
+    ...memories.map((m) => m.value),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  const tiredKeywords = ["tired", "exhausted", "sleepy", "fatigue", "rough day", "rough week", "not feeling well", "sick", "unwell", "low energy", "drained"];
+  const stressedKeywords = ["stress", "stressed", "anxious", "anxiety", "worried", "overwhelmed", "nervous", "pressure", "difficult day", "hard day", "struggling"];
+  const energeticKeywords = ["excited", "great day", "amazing", "energetic", "motivated", "pumped", "fantastic", "excellent mood", "feeling good", "on fire", "ready to go"];
+
+  const tiredScore = tiredKeywords.filter((k) => recentText.includes(k)).length;
+  const stressedScore = stressedKeywords.filter((k) => recentText.includes(k)).length;
+  const energeticScore = energeticKeywords.filter((k) => recentText.includes(k)).length;
+
+  const maxScore = Math.max(tiredScore, stressedScore, energeticScore);
+
+  // No keyword signals found — return null (Aria will infer mood live from the user's opening)
+  if (maxScore === 0) return null;
+
+  // On a tie, prefer not guessing — return null so Aria relies on live cues instead
+  const winners = [tiredScore, stressedScore, energeticScore].filter((s) => s === maxScore);
+  if (winners.length > 1) return null;
+
+  if (tiredScore === maxScore) return "tired";
+  if (stressedScore === maxScore) return "stressed";
+  return "energetic";
+}
+
 function buildSystemInstruction(
   scenario: string | null,
   memories: Array<{ key: string; value: string }> = [],
   summaries: string[] = [],
   fluencyScore: number | null = null,
-  vocabWord: { word: string; definition: string; example_sentence: string; category: string; difficulty: string } | null = null
+  vocabWord: { word: string; definition: string; example_sentence: string; category: string; difficulty: string } | null = null,
+  moodHint: MoodHint | null = null
 ): string {
   if (scenario === "onboarding") {
     return ONBOARDING_SYSTEM_PROMPT;
@@ -172,6 +239,7 @@ function buildSystemInstruction(
   }
 
   const fluencyBlock = buildFluencyBlock(fluencyScore);
+  const moodBlock = buildMoodBlock(moodHint);
 
   let vocabBlock = "";
   if (vocabWord) {
@@ -197,7 +265,7 @@ CONSISTENCY REMINDER:
 - Use "let's", use the user's name naturally, react like a real person, keep sentences short.
 - Warm corrections only — errors are learning moments, never sources of embarrassment.`;
 
-  return `${COACH_ARIA_CORE}\n\n${scenarioBlock}${memoryBlock}${fluencyBlock}${vocabBlock}${consistencyReminder}`;
+  return `${COACH_ARIA_CORE}\n\n${scenarioBlock}${memoryBlock}${fluencyBlock}${vocabBlock}${moodBlock}${consistencyReminder}`;
 }
 
 // Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
@@ -351,7 +419,9 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
 
     async function connectToGemini() {
       try {
-        const systemInstructionText = buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore, sessionVocabWord);
+        const moodHint = inferMoodHintFromContext(recentSummaries, userMemories);
+        logger.info({ moodHint }, "Inferred session mood hint");
+        const systemInstructionText = buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore, sessionVocabWord, moodHint);
         logger.info({ memories: userMemories.length }, "Connecting to Gemini Live via SDK");
 
         geminiSession = await ai.live.connect({
