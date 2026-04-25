@@ -7,7 +7,7 @@
  */
 
 export const VAD_WINDOW = 512;
-export const VAD_THRESHOLD = 0.15;
+export const VAD_THRESHOLD = 0.05;
 
 // ---------------------------------------------------------------------------
 // Minimal structural interfaces so the module doesn't depend on the real

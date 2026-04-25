@@ -272,7 +272,6 @@ export default function App() {
   const [micRmsDebug, setMicRmsDebug] = useState(0);
   const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedMicId, setSelectedMicId] = useState("");
-  const [micSensitivity, setMicSensitivity] = useState(0.5);
   const [micTestStatus, setMicTestStatus] = useState<"idle" | "testing" | "granted" | "denied">("idle");
   const [micTestMessage, setMicTestMessage] = useState("");
   const [corrections, setCorrections] = useState<Correction[]>([]);
@@ -684,8 +683,7 @@ export default function App() {
       processor.connect(silentGain);
       silentGain.connect(audioCtx.destination);
 
-      const vadThreshold = parseFloat((1 - micSensitivity).toFixed(2));
-      const ws = new WebSocket(getWsUrl(scenarioOverride ?? selectedScenario ?? "casual_chat", token, vadThreshold));
+      const ws = new WebSocket(getWsUrl(scenarioOverride ?? selectedScenario ?? "casual_chat", token));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
@@ -822,7 +820,7 @@ export default function App() {
           : `Failed to start: ${msg}`,
       });
     }
-  }, [handleMessage, handleLogout, micSensitivity, selectedMicId, selectedScenario, stopAiAudio, stopSession, token]);
+  }, [handleMessage, handleLogout, selectedMicId, selectedScenario, stopAiAudio, stopSession, token]);
 
   useEffect(() => {
     return () => { stopSession(); };
