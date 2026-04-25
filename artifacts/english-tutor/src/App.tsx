@@ -901,7 +901,12 @@ export default function App() {
           prevBargeInActive = bargeInNow;
         }
 
-        if (!isBargeInActiveRef.current) {
+        if (
+          wsRef.current &&
+          wsRef.current.readyState === WebSocket.OPEN &&
+          sessionActiveRef.current &&
+          !isAiSpeakingRef.current
+        ) {
           const downsampled = downsampleBuffer(input, audioCtx.sampleRate, 16000);
           const int16Data = new Int16Array(downsampled.length);
           for (let i = 0; i < downsampled.length; i++) {
