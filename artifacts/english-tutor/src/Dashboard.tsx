@@ -265,10 +265,6 @@ function SkillBreakdownCard({ breakdown }: { breakdown: FluencyBreakdown }) {
     </div>
   );
 }
-      </div>
-    </div>
-  );
-}
 
 function MistakeBar({ label, count, max }: { label: string; count: number; max: number }) {
   const pct = max > 0 ? Math.round((count / max) * 100) : 0;
