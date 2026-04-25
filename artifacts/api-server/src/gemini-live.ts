@@ -1,12 +1,82 @@
 import { WebSocket as NodeWS, WebSocketServer } from "ws";
 import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
 import jwt from "jsonwebtoken";
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
+// onnxruntime-node is the Node.js ONNX runtime used to run the Silero VAD model
+import ort from "onnxruntime-node";
 import { logger } from "./lib/logger";
 import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
+
+// ---------------------------------------------------------------------------
+// Silero VAD — module-level initialisation
+// The model is loaded once when the module is first imported (not per-connection)
+// so that the expensive ONNX session setup is paid only once for all users.
+// ---------------------------------------------------------------------------
+
+// Path to the Silero VAD v5 ONNX model file, stored one level above dist/
+const VAD_MODEL_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "silero_vad.onnx");
+
+// Speech probability threshold: chunks scoring below 0.5 are considered non-speech and dropped.
+// Chunks scoring >= 0.5 are forwarded to Gemini unchanged.
+const VAD_THRESHOLD = 0.5;
+
+// Module-level ONNX inference session — null until the model loads successfully.
+// If loading fails, VAD is disabled and all audio is forwarded (safe fallback).
+let vadSession: ort.InferenceSession | null = null;
+
+// Expected I/O contract for the Silero VAD v5 ONNX model bundled with this server.
+// Validated against the actual model at startup via the self-test below.
+const EXPECTED_VAD_INPUTS  = ["input", "state", "sr"];
+const EXPECTED_VAD_OUTPUTS = ["output", "stateN"];
+
+// Load the Silero VAD model asynchronously at startup.
+// Errors here must not crash the server — VAD is a nice-to-have filter.
+(async () => {
+  try {
+    const sess = await ort.InferenceSession.create(VAD_MODEL_PATH);
+
+    // Log the actual I/O names so they are visible in production logs for diagnostics.
+    logger.info(
+      { modelPath: VAD_MODEL_PATH, inputNames: sess.inputNames, outputNames: sess.outputNames },
+      "Silero VAD model loaded — verifying I/O contract"
+    );
+
+    // Validate that the model exposes exactly the inputs/outputs we depend on.
+    // If the model variant changes (e.g. a future export drops sr), we disable VAD
+    // explicitly rather than silently falling back on every inference call.
+    const missingInputs  = EXPECTED_VAD_INPUTS.filter(n  => !sess.inputNames.includes(n));
+    const missingOutputs = EXPECTED_VAD_OUTPUTS.filter(n => !sess.outputNames.includes(n));
+    if (missingInputs.length > 0 || missingOutputs.length > 0) {
+      logger.error(
+        { missingInputs, missingOutputs, inputNames: sess.inputNames, outputNames: sess.outputNames },
+        "Silero VAD I/O contract mismatch — VAD disabled, all audio will be forwarded to Gemini"
+      );
+      return; // vadSession stays null → VAD disabled
+    }
+
+    // Run a one-time startup self-test with a silent 512-sample chunk to confirm
+    // that a full inference round-trip succeeds without errors.
+    const dummyInput  = new ort.Tensor("float32", new Float32Array(512), [1, 512]);
+    const dummyState  = new ort.Tensor("float32", new Float32Array(2 * 1 * 128), [2, 1, 128]);
+    const dummySr     = new ort.Tensor("int64", BigInt64Array.from([BigInt(16000)]), [1]);
+    const testResult  = await sess.run({ input: dummyInput, state: dummyState, sr: dummySr });
+    const testConf    = (testResult["output"].data as Float32Array)[0];
+    logger.info(
+      { testConfidence: testConf, stateNDims: testResult["stateN"].dims },
+      "Silero VAD startup self-test passed — VAD active"
+    );
+
+    // Assign the validated session only after the self-test succeeds.
+    vadSession = sess;
+  } catch (err) {
+    logger.error({ err, modelPath: VAD_MODEL_PATH }, "Failed to load or verify Silero VAD model — VAD disabled, all audio will be forwarded to Gemini");
+  }
+})();
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? "" });
 
@@ -232,6 +302,31 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     // Facts saved via save_user_memory this session — used for auto-summary on disconnect
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
 
+    // ---------------------------------------------------------------------------
+    // Silero VAD — per-connection LSTM state
+    // Each user's audio stream is independent, so the LSTM hidden/cell state must
+    // be maintained separately per connection to avoid cross-user contamination.
+    // These tensors are updated after every VAD inference call.
+    // ---------------------------------------------------------------------------
+    // Combined LSTM hidden+cell state tensor: shape [2, 1, 128]
+    // The Silero VAD v5 ONNX export packs both h and c into a single "state" tensor.
+    // Typed as ArrayBufferLike to be compatible with the ort.Tensor data property.
+    let vadState: Float32Array<ArrayBufferLike> = new Float32Array(2 * 1 * 128).fill(0);
+
+    // Ring buffer for VAD windowing: accumulated Float32 samples waiting to be scored.
+    // The Silero VAD v5 model must receive exactly 512 samples per inference call
+    // (larger or non-multiples-of-512 chunks may cause internal ONNX shape errors).
+    // Incoming PCM chunks are accumulated here and consumed in 512-sample windows.
+    const VAD_WINDOW = 512; // samples per Silero inference call (32ms at 16kHz)
+    let vadRingBuf = new Float32Array(VAD_WINDOW * 4); // pre-allocated ring buffer
+    let vadRingLen = 0; // number of valid samples currently in vadRingBuf
+
+    // Serialisation queue for VAD inference: each chunk's processing is chained onto
+    // this promise so that chunks are always processed in strict arrival order.
+    // This prevents concurrent reads/writes to vadState and avoids out-of-order
+    // audio delivery to Gemini when vadSession.run() is async.
+    let vadQueue: Promise<void> = Promise.resolve();
+
     // Guard: true while activityStart has been forwarded to Gemini and activityEnd has not yet been sent
     let activitySignalSent = false;
 
@@ -313,10 +408,111 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       }
     }
 
-    function forwardAudioChunk(raw: Buffer) {
+    async function forwardAudioChunk(raw: Buffer) {
       if (!geminiSession) return;
       if (turnInterrupted) return;
       if (!inActivityWindow) return;
+
+      // ---------------------------------------------------------------------------
+      // Silero VAD gating — only forward chunks that contain genuine human speech.
+      // Non-speech audio (background noise, coughs, door knocks, etc.) is dropped
+      // here before it reaches the Gemini Live API, reducing noise and wasted calls.
+      //
+      // The Silero VAD v5 ONNX model requires exactly 512 samples per inference call;
+      // larger or odd-sized inputs trigger internal shape errors. To handle arbitrary
+      // WebSocket chunk sizes we accumulate incoming PCM in a ring buffer (vadRingBuf)
+      // and consume it in fixed 512-sample (VAD_WINDOW) windows.
+      //
+      // Decision rule: if ANY 512-sample window in the incoming chunk scores >= 0.5
+      // (speech), the original chunk is forwarded to Gemini unchanged. If all windows
+      // score < 0.5 (non-speech / not enough samples to fill a window yet), the chunk
+      // is dropped. This preserves the original binary PCM frame sent to Gemini.
+      // ---------------------------------------------------------------------------
+      if (vadSession) {
+        try {
+          // Convert incoming Int16 little-endian PCM to Float32 normalised to [-1, 1]
+          // and append to the per-connection ring buffer.
+          const numSamples = Math.floor(raw.length / 2); // 2 bytes per Int16 sample
+          if (numSamples > 0) {
+            // Grow the ring buffer if the incoming chunk is unusually large
+            if (vadRingLen + numSamples > vadRingBuf.length) {
+              const bigger = new Float32Array(vadRingLen + numSamples + VAD_WINDOW);
+              bigger.set(vadRingBuf.subarray(0, vadRingLen));
+              vadRingBuf = bigger;
+            }
+            for (let i = 0; i < numSamples; i++) {
+              // Divide by 32768 to normalise Int16 range (-32768..32767) to [-1, 1]
+              vadRingBuf[vadRingLen + i] = raw.readInt16LE(i * 2) / 32768.0;
+            }
+            vadRingLen += numSamples;
+
+            // Process all complete 512-sample windows from the ring buffer.
+            // At least one window with confidence >= 0.5 means this chunk contains speech.
+            // windowsProcessed tracks whether we scored anything at all: if the ring
+            // buffer still has < 512 samples after appending this chunk, no decision
+            // can be made yet and the chunk is forwarded as undecidable (pass-through).
+            let chunkHasSpeech = false;
+            let windowsProcessed = 0;
+            while (vadRingLen >= VAD_WINDOW) {
+              const window = vadRingBuf.slice(0, VAD_WINDOW); // extract one window
+
+              // Build ONNX tensors for Silero VAD v5:
+              //   input — exactly 512 Float32 samples [1, 512]
+              //   state — combined LSTM hidden+cell state [2, 1, 128]
+              //   sr    — sample rate scalar (16000 Hz)
+              const inputTensor = new ort.Tensor("float32", window, [1, VAD_WINDOW]);
+              const stateTensor = new ort.Tensor("float32", vadState, [2, 1, 128]);
+              const srTensor    = new ort.Tensor("int64", BigInt64Array.from([BigInt(16000)]), [1]);
+
+              const results = await vadSession.run({        // eslint-disable-line no-await-in-loop
+                input: inputTensor,
+                state: stateTensor,
+                sr: srTensor,
+              });
+
+              // Update LSTM state for continuity; slide the ring buffer forward by one window.
+              // State is always updated even for non-speech windows so the model retains
+              // temporal context across the entire audio stream.
+              vadState = results["stateN"].data as Float32Array<ArrayBufferLike>;
+              vadRingBuf.copyWithin(0, VAD_WINDOW, vadRingLen);
+              vadRingLen -= VAD_WINDOW;
+              windowsProcessed++;
+
+              const confidence = (results["output"].data as Float32Array)[0];
+              if (confidence >= VAD_THRESHOLD) {
+                chunkHasSpeech = true;
+                // Continue processing remaining windows so LSTM state stays current.
+              }
+            }
+
+            // Re-check all gating conditions after the async inference calls.
+            // State variables (turnInterrupted, inActivityWindow, geminiSession) may have
+            // changed while awaiting — e.g. a barge-in may have arrived mid-inference —
+            // so we guard again to avoid forwarding a now-invalid chunk to Gemini.
+            if (!geminiSession || turnInterrupted || !inActivityWindow) return;
+
+            if (windowsProcessed === 0) {
+              // The incoming chunk plus buffered samples are still < 512 samples:
+              // no VAD window could be evaluated so no drop decision can be made.
+              // Forward the chunk rather than silently discard undecidable audio.
+              logger.debug({ bytes: raw.length, vadRingLen }, "VAD: undecidable (< 1 window) — forwarding");
+            } else if (!chunkHasSpeech) {
+              // All scored windows were below threshold — drop the chunk.
+              // Dropping avoids polluting the Gemini session with non-speech noise.
+              logger.debug({ bytes: raw.length, windowsProcessed }, "VAD: non-speech chunk dropped");
+              return;
+            } else {
+              // At least one window was speech (confidence >= 0.5) — forward the chunk.
+              logger.debug({ bytes: raw.length, windowsProcessed }, "VAD: speech chunk forwarded");
+            }
+          }
+        } catch (err) {
+          // If VAD inference throws for any reason (e.g. unexpected tensor shape),
+          // log a warning and fall through to forward the chunk anyway.
+          // This fallback-to-pass-through design ensures a VAD failure never silences the user.
+          logger.warn({ err, bytes: raw.length }, "VAD inference error — forwarding chunk as fallback");
+        }
+      }
 
       const ts = Date.now();
       const bytes = raw.length;
@@ -718,7 +914,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           logger.debug({ buffered: audioBuffer.length }, "Buffering audio — session not ready yet");
           return;
         }
-        forwardAudioChunk(data);
+        // Chain onto the per-connection VAD queue so each chunk is processed in
+        // strict arrival order. This serialises VAD inference and Gemini sends,
+        // preventing LSTM state races and out-of-order audio delivery.
+        // Errors are caught per-link so one failure never stalls the whole queue.
+        vadQueue = vadQueue
+          .then(() => forwardAudioChunk(data))
+          .catch((err) => { logger.warn({ err }, "VAD queue: unexpected error in chunk handler"); });
       } else {
         let msg: Record<string, unknown>;
         try {
