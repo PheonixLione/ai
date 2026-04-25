@@ -246,7 +246,6 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
         state: {
           sessionReady,
           inActivityWindow,
-          activitySignalSent,
           turnInterrupted,
           aiSpeaking,
           geminiAlive: geminiSession !== null,
@@ -757,14 +756,19 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           }
         } else if (msg.type === "activityEnd") {
           if (!sessionReady) return;
-          if (!activitySignalSent) {
-            logger.warn({ ts: Date.now(), inActivityWindow, activitySignalSent }, "activityEnd skipped — no matching activityStart was sent");
-            trailPush("activityEnd-SKIPPED-no-start");
-            return;
-          }
           const beforeInActivity = inActivityWindow;
+          const hadActivityStart = activitySignalSent;
+          // Always clear stale state so we don't get stuck with inActivityWindow=true
           inActivityWindow = false;
           activitySignalSent = false;
+          if (!hadActivityStart) {
+            logger.warn({ ts: Date.now(), inActivityWindow: beforeInActivity }, "activityEnd skipped — no matching activityStart was sent to Gemini");
+            trailPush("activityEnd-SKIPPED-no-start");
+            if (clientWs.readyState === NodeWS.OPEN) {
+              clientWs.send(JSON.stringify({ type: "activityState", active: false }));
+            }
+            return;
+          }
           logger.info({ ts: Date.now(), event: "activityEnd", before: { inActivityWindow: beforeInActivity, activitySignalSent: true }, after: { inActivityWindow: false, activitySignalSent: false } }, "state: activityEnd");
           trailPush("activityEnd");
           if (geminiSession) {
