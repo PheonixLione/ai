@@ -737,6 +737,7 @@ export default function App() {
 
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+        if (isAiSpeakingRef.current) return;
 
         const input = e.inputBuffer.getChannelData(0);
 

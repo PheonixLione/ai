@@ -371,6 +371,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
       if (!geminiSession) return;
       if (turnInterrupted) return;
       if (!inActivityWindow) return;
+      if (aiSpeaking) return;
 
       // ---------------------------------------------------------------------------
       // Silero VAD gating — only forward chunks that contain genuine human speech.
@@ -887,12 +888,15 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           logger.info({ ts: Date.now(), event: "activityStart", before: { inActivityWindow: beforeInActivity, activitySignalSent: false }, after: { inActivityWindow: true, activitySignalSent: true } }, "state: activityStart");
           clearInterrupted("activityStart");
           trailPush("activityStart");
-          if (geminiSession) {
+          if (geminiSession && !aiSpeaking) {
             logSend("activity-start", { activityStart: {} });
             geminiSession.sendRealtimeInput({ activityStart: {} });
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "activityState", active: true }));
             }
+          } else if (geminiSession && aiSpeaking) {
+            logger.info({ ts: Date.now() }, "activityStart suppressed — AI is currently speaking");
+            trailPush("activityStart-SUPPRESSED-ai-speaking");
           }
         } else if (msg.type === "activityEnd") {
           if (!sessionReady) return;
