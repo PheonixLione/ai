@@ -400,9 +400,9 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           );
 
           // Re-check all gating conditions after the async inference calls.
-          // State variables (turnInterrupted, inActivityWindow, geminiSession) may have
-          // changed while awaiting — e.g. a barge-in may have arrived mid-inference.
-          if (!geminiSession || turnInterrupted || !inActivityWindow) {
+          // State variables (turnInterrupted, inActivityWindow, geminiSession, aiSpeaking)
+          // may have changed while awaiting — e.g. Gemini may have started speaking.
+          if (!geminiSession || turnInterrupted || !inActivityWindow || aiSpeaking) {
             vadChunkState.vadPendingRaw = [];
             return;
           }
@@ -431,7 +431,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           if (clientWs.readyState === clientWs.OPEN) {
             clientWs.send(JSON.stringify({ type: "vad_error" }));
           }
-          if (geminiSession && !turnInterrupted && inActivityWindow) {
+          if (geminiSession && !turnInterrupted && inActivityWindow && !aiSpeaking) {
             for (const pendingChunk of vadChunkState.vadPendingRaw) {
               geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
             }
