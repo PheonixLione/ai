@@ -266,6 +266,7 @@ export default function App() {
   const [sessionState, setSessionState] = useState<SessionState>("idle");
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
   const [micVolume, setMicVolume] = useState(0);
+  const [micRmsDebug, setMicRmsDebug] = useState(0);
   const [corrections, setCorrections] = useState<Correction[]>([]);
   const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
   const [correctionPrompt, setCorrectionPrompt] = useState<{ original: string; corrected: string } | null>(null);
@@ -702,8 +703,9 @@ export default function App() {
 
       let isSpeaking = false;
       let silenceFrames = 0;
+      let rmsUpdateCounter = 0;
       const SPEECH_THRESHOLD = 0.008;
-      const SILENCE_FRAMES_END = 15; // ~750ms at 50ms/frame
+      const SILENCE_FRAMES_END = 30; // ~1500ms at ~50ms/frame
 
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
@@ -715,10 +717,17 @@ export default function App() {
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
         const rms = Math.sqrt(sumSq / input.length);
 
+        // Update debug RMS display ~5 times/sec (every 4 frames)
+        rmsUpdateCounter++;
+        if (rmsUpdateCounter % 4 === 0) {
+          setMicRmsDebug(rms);
+        }
+
         if (rms > SPEECH_THRESHOLD) {
           silenceFrames = 0;
           if (!isSpeaking) {
             isSpeaking = true;
+            console.log("ACTIVITY START — rms:", rms.toFixed(4));
             // Track pause duration: time since last speech end
             const lastEnd = fluencySignalsRef.current.lastActivityEndMs;
             if (lastEnd !== null) {
@@ -736,6 +745,7 @@ export default function App() {
             isSpeaking = false;
             silenceFrames = 0;
             fluencySignalsRef.current.lastActivityEndMs = Date.now();
+            console.log("ACTIVITY END — silence frames:", SILENCE_FRAMES_END);
             wsRef.current.send(JSON.stringify({ type: "activityEnd" }));
           }
         }
@@ -1259,6 +1269,25 @@ export default function App() {
                   style={{ height: `${4 + micVolume * 20}px`, opacity: 0.4 + micVolume * 0.6, transition: "height 0.08s ease-out, opacity 0.08s ease-out" }}
                 />
               ))}
+            </div>
+          )}
+          {isActive && (
+            <div className="mx-auto max-w-xs rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-left font-mono text-xs leading-relaxed">
+              <p className="text-white/50 mb-1 uppercase tracking-widest text-[10px]">Mic Debug</p>
+              <p>
+                <span className="text-white/50">RMS: </span>
+                <span className={micRmsDebug > 0.008 ? "text-green-400 font-bold" : "text-white/70"}>{micRmsDebug.toFixed(4)}</span>
+              </p>
+              <p>
+                <span className="text-white/50">Threshold: </span>
+                <span className="text-white/70">0.0080</span>
+              </p>
+              <p>
+                <span className="text-white/50">Status: </span>
+                <span className={micRmsDebug > 0.008 ? "text-green-400 font-bold" : "text-white/40"}>
+                  {micRmsDebug > 0.008 ? "VOICE DETECTED" : "silent"}
+                </span>
+              </p>
             </div>
           )}
         </div>
