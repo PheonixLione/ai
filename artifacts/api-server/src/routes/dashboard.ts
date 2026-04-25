@@ -6,6 +6,15 @@ import { JWT_SECRET } from "./auth";
 
 const router = Router();
 
+function getIsoWeekMonday(date: Date): Date {
+  const d = new Date(date);
+  const day = d.getUTCDay();
+  const diff = (day === 0 ? -6 : 1 - day);
+  d.setUTCDate(d.getUTCDate() + diff);
+  d.setUTCHours(0, 0, 0, 0);
+  return d;
+}
+
 function extractUserId(authHeader: string | undefined): number | null {
   if (!authHeader?.startsWith("Bearer ")) return null;
   try {
@@ -24,7 +33,7 @@ router.get("/dashboard", async (req, res) => {
   }
 
   try {
-    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult] = await Promise.all([
+    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult] = await Promise.all([
       pool.query<{ id: number; summary: string; created_at: string }>(
         `SELECT id, summary, created_at FROM session_summaries
          WHERE user_id = $1 ORDER BY created_at DESC`,
@@ -45,6 +54,18 @@ router.get("/dashboard", async (req, res) => {
         `SELECT COUNT(*) AS total_corrections FROM grammar_logs WHERE user_id = $1`,
         [userId]
       ),
+      pool.query<{ current_streak: number; longest_streak: number }>(
+        `SELECT current_streak, longest_streak FROM users WHERE id = $1`,
+        [userId]
+      ),
+      pool.query<{ practiced_date: string }>(
+        `SELECT DISTINCT DATE(created_at) AS practiced_date
+         FROM session_summaries
+         WHERE user_id = $1
+           AND created_at >= date_trunc('week', CURRENT_DATE)
+           AND created_at < date_trunc('week', CURRENT_DATE) + INTERVAL '7 days'`,
+        [userId]
+      ),
     ]);
 
     const sessions = sessionsResult.rows;
@@ -56,8 +77,19 @@ router.get("/dashboard", async (req, res) => {
     const totalCorrections = parseInt(totalsResult.rows[0]?.total_corrections ?? "0", 10);
 
     const recentSummary = sessions[0]?.summary ?? null;
+    const currentStreak = streakResult.rows[0]?.current_streak ?? 0;
+    const longestStreak = streakResult.rows[0]?.longest_streak ?? 0;
 
-    logger.info({ userId, sessions: sessions.length, totalCorrections }, "Dashboard data fetched");
+    const practicedDates = new Set(weekActivityResult.rows.map((r) => r.practiced_date));
+    const weekStart = getIsoWeekMonday(new Date());
+    const weekActivity: boolean[] = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(weekStart);
+      d.setDate(d.getDate() + i);
+      const dateStr = d.toISOString().split("T")[0];
+      return practicedDates.has(dateStr);
+    });
+
+    logger.info({ userId, sessions: sessions.length, totalCorrections, currentStreak }, "Dashboard data fetched");
 
     res.json({
       totalSessions: sessions.length,
@@ -66,6 +98,9 @@ router.get("/dashboard", async (req, res) => {
       topMistakes,
       recentErrors,
       recentSummary,
+      currentStreak,
+      longestStreak,
+      weekActivity,
     });
   } catch (err) {
     logger.error({ err }, "Dashboard query failed");

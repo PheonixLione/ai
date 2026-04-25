@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import Dashboard from "./Dashboard";
+import { StreakWidget, MilestoneToast, MILESTONES } from "./components/StreakWidget";
 
 type SessionState = "idle" | "connecting" | "ready" | "listening" | "ai-speaking" | "error";
 
@@ -267,6 +268,12 @@ export default function App() {
   const [correctionPrompt, setCorrectionPrompt] = useState<{ original: string; corrected: string } | null>(null);
   const [showMobileFeedback, setShowMobileFeedback] = useState(false);
 
+  const [currentStreak, setCurrentStreak] = useState(0);
+  const [longestStreak, setLongestStreak] = useState(0);
+  const [weekActivity, setWeekActivity] = useState<boolean[]>(Array(7).fill(false));
+  const [milestoneStreak, setMilestoneStreak] = useState<number | null>(null);
+  const shownMilestonesRef = useRef<Set<number>>(new Set());
+
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
@@ -282,6 +289,30 @@ export default function App() {
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
   const connTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchStreakData = useCallback(async (authToken: string) => {
+    try {
+      const res = await fetch(`${getApiBase()}/api/dashboard`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        currentStreak?: number;
+        longestStreak?: number;
+        weekActivity?: boolean[];
+      };
+      const streak = data.currentStreak ?? 0;
+      setCurrentStreak(streak);
+      setLongestStreak(data.longestStreak ?? 0);
+      setWeekActivity(data.weekActivity ?? Array(7).fill(false));
+      if (streak > 0 && MILESTONES[streak] && !shownMilestonesRef.current.has(streak)) {
+        shownMilestonesRef.current.add(streak);
+        setMilestoneStreak(streak);
+        setTimeout(() => setMilestoneStreak(null), 6000);
+      }
+    } catch {
+    }
+  }, []);
 
   const handleAuth = useCallback((newToken: string, username: string) => {
     setToken(newToken);
@@ -617,6 +648,22 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (token && screen === "app") {
+      fetchStreakData(token);
+    }
+  }, [token, screen, fetchStreakData]);
+
+  const prevSessionStateRef = useRef<SessionState>("idle");
+  useEffect(() => {
+    const wasActive = prevSessionStateRef.current !== "idle" && prevSessionStateRef.current !== "error";
+    const isNowIdle = sessionState === "idle";
+    if (wasActive && isNowIdle && token) {
+      setTimeout(() => fetchStreakData(token), 1500);
+    }
+    prevSessionStateRef.current = sessionState;
+  }, [sessionState, token, fetchStreakData]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === "Space" && !e.repeat && sessionActiveRef.current) {
         e.preventDefault();
@@ -694,6 +741,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-x-hidden overflow-y-auto">
+      {milestoneStreak !== null && (
+        <MilestoneToast streak={milestoneStreak} onDismiss={() => setMilestoneStreak(null)} />
+      )}
+
       <div className="absolute inset-0 pointer-events-none">
         <div className="absolute top-1/4 left-1/4 w-64 md:w-96 h-64 md:h-96 bg-indigo-600/10 rounded-full blur-3xl" />
         <div className="absolute bottom-1/4 right-1/4 w-64 md:w-96 h-64 md:h-96 bg-violet-600/10 rounded-full blur-3xl" />
@@ -796,6 +847,16 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {!isActive && currentStreak > 0 && (
+          <div className="px-2">
+            <StreakWidget
+              currentStreak={currentStreak}
+              longestStreak={longestStreak}
+              weekActivity={weekActivity}
+            />
+          </div>
+        )}
 
         {!isActive && (
           <div className="w-full max-w-sm space-y-3 px-2">

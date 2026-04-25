@@ -3,7 +3,7 @@ import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
 import jwt from "jsonwebtoken";
 import { logger } from "./lib/logger";
-import { logGrammarError, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries } from "./db";
+import { logGrammarError, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak } from "./db";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
@@ -557,6 +557,14 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           logger.info({ userId }, "Auto-summary saved on session end");
         } catch (err) {
           logger.warn({ err }, "Failed to auto-save session summary");
+        }
+      }
+      // Update the daily practice streak for this user
+      if (userId) {
+        try {
+          await updateUserStreak(userId);
+        } catch (err) {
+          logger.warn({ err }, "Failed to update user streak on session end");
         }
       }
       // Log whether we have a resumption handle for debugging

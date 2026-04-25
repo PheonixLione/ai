@@ -48,6 +48,13 @@ export async function initDb(): Promise<void> {
     )
   `);
 
+  await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS current_streak INT DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS longest_streak INT DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS last_session_date DATE
+  `);
+
   logger.info("DB tables ready");
 }
 
@@ -98,4 +105,37 @@ export async function getRecentSummaries(userId: number, limit = 3): Promise<str
     [userId, limit]
   );
   return result.rows.map((r) => r.summary);
+}
+
+export async function updateUserStreak(userId: number): Promise<void> {
+  const result = await pool.query<{ current_streak: number; longest_streak: number; last_session_date: string | null }>(
+    `SELECT current_streak, longest_streak, last_session_date FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (result.rows.length === 0) return;
+
+  const { current_streak, longest_streak, last_session_date } = result.rows[0];
+  const today = new Date().toISOString().split("T")[0];
+
+  if (last_session_date === today) {
+    return;
+  }
+
+  let newStreak: number;
+  if (last_session_date) {
+    const last = new Date(last_session_date);
+    const todayDate = new Date(today);
+    const diffDays = Math.round((todayDate.getTime() - last.getTime()) / 86400000);
+    newStreak = diffDays === 1 ? current_streak + 1 : 1;
+  } else {
+    newStreak = 1;
+  }
+
+  const newLongest = Math.max(longest_streak, newStreak);
+
+  await pool.query(
+    `UPDATE users SET current_streak = $1, longest_streak = $2, last_session_date = $3 WHERE id = $4`,
+    [newStreak, newLongest, today, userId]
+  );
+  logger.info({ userId, newStreak, newLongest }, "User streak updated");
 }
