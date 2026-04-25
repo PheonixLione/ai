@@ -1,51 +1,15 @@
 import { WebSocket as NodeWS, WebSocketServer } from "ws";
 import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
-import { fileURLToPath } from "url";
-import { dirname, join } from "path";
-import { existsSync } from "fs";
-import { writeFile } from "fs/promises";
-import jwt from "jsonwebtoken";
-import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
 // onnxruntime-node is the Node.js ONNX runtime used to run the Silero VAD model
 import ort from "onnxruntime-node";
+import jwt from "jsonwebtoken";
+import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
 import { logger } from "./lib/logger";
 import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
+import { VAD_MODEL_PATH, loadAndVerifyVadSession } from "./vad-bootstrap";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
-
-// ---------------------------------------------------------------------------
-// Silero VAD — module-level initialisation
-// The model is loaded once when the module is first imported (not per-connection)
-// so that the expensive ONNX session setup is paid only once for all users.
-// ---------------------------------------------------------------------------
-
-// Path to the Silero VAD v5 ONNX model file, stored one level above dist/
-const VAD_MODEL_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "silero_vad.onnx");
-
-// Official Silero VAD ONNX model download URL, pinned to the v5.1.2 release tag
-// so the download is reproducible across deployments and not affected by future commits.
-const VAD_MODEL_URL = "https://github.com/snakers4/silero-vad/raw/v5.1.2/src/silero_vad/data/silero_vad.onnx";
-
-/**
- * Ensures the Silero VAD ONNX model file exists at `dest`.
- * If missing, downloads it from the official GitHub source and writes it to disk.
- * Throws on download or write failure so the caller can disable VAD gracefully.
- */
-async function ensureVadModel(dest: string): Promise<void> {
-  if (existsSync(dest)) return;
-
-  logger.warn({ dest, url: VAD_MODEL_URL }, "Silero VAD model not found — downloading from GitHub (this is a one-time download of ~2 MB)");
-
-  const response = await fetch(VAD_MODEL_URL);
-  if (!response.ok) {
-    throw new Error(`VAD model download failed: HTTP ${response.status} ${response.statusText}`);
-  }
-
-  const buffer = await response.arrayBuffer();
-  await writeFile(dest, Buffer.from(buffer));
-  logger.info({ dest, bytes: buffer.byteLength }, "Silero VAD model downloaded and saved successfully");
-}
 
 // Speech probability threshold: chunks scoring below 0.5 are considered non-speech and dropped.
 // Chunks scoring >= 0.5 are forwarded to Gemini unchanged.
@@ -55,56 +19,12 @@ const VAD_THRESHOLD = 0.5;
 // If loading fails, VAD is disabled and all audio is forwarded (safe fallback).
 let vadSession: ort.InferenceSession | null = null;
 
-// Expected I/O contract for the Silero VAD v5 ONNX model bundled with this server.
-// Validated against the actual model at startup via the self-test below.
-const EXPECTED_VAD_INPUTS  = ["input", "state", "sr"];
-const EXPECTED_VAD_OUTPUTS = ["output", "stateN"];
-
 // Load the Silero VAD model asynchronously at startup.
 // Errors here must not crash the server — VAD is a nice-to-have filter.
+// The download, I/O validation, and self-test logic live in vad-bootstrap.ts
+// so they can be tested in isolation without pulling in the full server.
 (async () => {
-  try {
-    // Download the model if it is not already present on disk (e.g. fresh deployment).
-    await ensureVadModel(VAD_MODEL_PATH);
-
-    const sess = await ort.InferenceSession.create(VAD_MODEL_PATH);
-
-    // Log the actual I/O names so they are visible in production logs for diagnostics.
-    logger.info(
-      { modelPath: VAD_MODEL_PATH, inputNames: sess.inputNames, outputNames: sess.outputNames },
-      "Silero VAD model loaded — verifying I/O contract"
-    );
-
-    // Validate that the model exposes exactly the inputs/outputs we depend on.
-    // If the model variant changes (e.g. a future export drops sr), we disable VAD
-    // explicitly rather than silently falling back on every inference call.
-    const missingInputs  = EXPECTED_VAD_INPUTS.filter(n  => !sess.inputNames.includes(n));
-    const missingOutputs = EXPECTED_VAD_OUTPUTS.filter(n => !sess.outputNames.includes(n));
-    if (missingInputs.length > 0 || missingOutputs.length > 0) {
-      logger.error(
-        { missingInputs, missingOutputs, inputNames: sess.inputNames, outputNames: sess.outputNames },
-        "Silero VAD I/O contract mismatch — VAD disabled, all audio will be forwarded to Gemini"
-      );
-      return; // vadSession stays null → VAD disabled
-    }
-
-    // Run a one-time startup self-test with a silent 512-sample chunk to confirm
-    // that a full inference round-trip succeeds without errors.
-    const dummyInput  = new ort.Tensor("float32", new Float32Array(512), [1, 512]);
-    const dummyState  = new ort.Tensor("float32", new Float32Array(2 * 1 * 128), [2, 1, 128]);
-    const dummySr     = new ort.Tensor("int64", BigInt64Array.from([BigInt(16000)]), [1]);
-    const testResult  = await sess.run({ input: dummyInput, state: dummyState, sr: dummySr });
-    const testConf    = (testResult["output"].data as Float32Array)[0];
-    logger.info(
-      { testConfidence: testConf, stateNDims: testResult["stateN"].dims },
-      "Silero VAD startup self-test passed — VAD active"
-    );
-
-    // Assign the validated session only after the self-test succeeds.
-    vadSession = sess;
-  } catch (err) {
-    logger.warn({ err, modelPath: VAD_MODEL_PATH }, "Failed to load or verify Silero VAD model — VAD disabled, all audio will be forwarded to Gemini");
-  }
+  vadSession = await loadAndVerifyVadSession(VAD_MODEL_PATH);
 })();
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? "" });
