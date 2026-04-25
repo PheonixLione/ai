@@ -224,15 +224,26 @@ export async function getRecentSummaries(userId: number, limit = 3): Promise<str
   return result.rows.map((r) => r.summary);
 }
 
+function getTodayInTimezone(tz: string | null): string {
+  try {
+    if (tz) {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date());
+    }
+  } catch {
+    // fall through to UTC fallback
+  }
+  return new Date().toISOString().split("T")[0];
+}
+
 export async function updateUserStreak(userId: number): Promise<void> {
-  const result = await pool.query<{ current_streak: number; longest_streak: number; last_session_date: string | null }>(
-    `SELECT current_streak, longest_streak, last_session_date FROM users WHERE id = $1`,
+  const result = await pool.query<{ current_streak: number; longest_streak: number; last_session_date: string | null; timezone: string | null }>(
+    `SELECT current_streak, longest_streak, last_session_date, timezone FROM users WHERE id = $1`,
     [userId]
   );
   if (result.rows.length === 0) return;
 
-  const { current_streak, longest_streak, last_session_date } = result.rows[0];
-  const today = new Date().toISOString().split("T")[0];
+  const { current_streak, longest_streak, last_session_date, timezone } = result.rows[0];
+  const today = getTodayInTimezone(timezone);
 
   if (last_session_date === today) {
     return;
