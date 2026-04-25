@@ -160,7 +160,12 @@ router.get("/dashboard", async (req, res) => {
       longestStreak,
       weekActivity,
       activityHistory,
-      latestFluencyScore,
+      latestFluencyScore: latestFluencyScore?.fluencyScore ?? null,
+      fluencyBreakdown: latestFluencyScore ? {
+        pace: latestFluencyScore.paceScore,
+        sentenceLength: latestFluencyScore.sentenceScore,
+        vocabulary: latestFluencyScore.vocabScore,
+      } : null,
       fluencyHistory,
     });
   } catch (err) {

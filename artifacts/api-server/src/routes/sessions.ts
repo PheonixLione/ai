@@ -101,13 +101,19 @@ const WORDS_PER_PT     = 1.0;   // words per scoring point above offset
 const VOCAB_MULTIPLIER = 30;    // ratio × 30 → score 10 at ≈ 33% long words
 const TURNS_PER_PT     = 1.2;   // turns per scoring point (max 10 at ~12 turns)
 
+type SignalBreakdown = {
+  paceScore: number;
+  sentenceScore: number;
+  vocabScore: number;
+};
+
 function computeFluencyScore(
   pauseMs: number,
   avgWords: number,
   vocabRatio: number,
   turnCount?: number,
-): number {
-  const pauseScore = Math.max(0, Math.min(10, 10 - (pauseMs - BASE_PAUSE_MS) / PAUSE_MS_PER_PT));
+): { total: number; breakdown: SignalBreakdown } {
+  const paceScore = Math.max(0, Math.min(10, 10 - (pauseMs - BASE_PAUSE_MS) / PAUSE_MS_PER_PT));
   const wordsScore = Math.max(0, Math.min(10, (avgWords - WORDS_OFFSET) / WORDS_PER_PT));
   const vocabScore = Math.max(0, Math.min(10, vocabRatio * VOCAB_MULTIPLIER));
 
@@ -115,13 +121,21 @@ function computeFluencyScore(
 
   if (turnCount != null && turnCount > 0) {
     const turnsScore = Math.max(0, Math.min(10, turnCount / TURNS_PER_PT));
-    raw = pauseScore * 0.38 + wordsScore * 0.30 + vocabScore * 0.22 + turnsScore * 0.10;
+    raw = paceScore * 0.38 + wordsScore * 0.30 + vocabScore * 0.22 + turnsScore * 0.10;
   } else {
-    raw = pauseScore * 0.42 + wordsScore * 0.33 + vocabScore * 0.25;
+    raw = paceScore * 0.42 + wordsScore * 0.33 + vocabScore * 0.25;
   }
-
   const clamped = Math.max(1, Math.min(10, raw));
-  return Math.round(clamped * 10) / 10;
+  const total = Math.round(clamped * 10) / 10;
+
+  return {
+    total,
+    breakdown: {
+      paceScore: Math.round(paceScore * 10) / 10,
+      sentenceScore: Math.round(wordsScore * 10) / 10,
+      vocabScore: Math.round(vocabScore * 10) / 10,
+    },
+  };
 }
 
 router.post("/sessions/fluency", async (req, res) => {
@@ -159,18 +173,22 @@ router.post("/sessions/fluency", async (req, res) => {
   }
 
   try {
-    const fluencyScore = computeFluencyScore(pauseMs, avgWords, vocabRatio, turnCount);
+    const { total: fluencyScore, breakdown } = computeFluencyScore(pauseMs, avgWords, vocabRatio, turnCount);
     const sessionId = await getMostRecentSessionId(userId);
 
     if (sessionId != null) {
-      await saveSessionFluency(sessionId, fluencyScore);
+      await saveSessionFluency(sessionId, fluencyScore, breakdown);
     }
 
-    logger.info(
-      { userId, sessionId, fluencyScore, pauseMs, avgWords, vocabRatio, turnCount },
-      "Fluency score computed",
-    );
-    res.json({ fluency_score: fluencyScore });
+    logger.info({ userId, sessionId, fluencyScore, breakdown, pauseMs, avgWords, vocabRatio, turnCount }, "Fluency score computed");
+    res.json({
+      fluency_score: fluencyScore,
+      breakdown: {
+        pace: breakdown.paceScore,
+        sentence_length: breakdown.sentenceScore,
+        vocabulary: breakdown.vocabScore,
+      },
+    });
   } catch (err) {
     logger.error({ err }, "Failed to save fluency score");
     res.status(500).json({ error: "Failed to save fluency score" });

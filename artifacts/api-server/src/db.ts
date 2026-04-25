@@ -160,26 +160,71 @@ export async function initDb(): Promise<void> {
     ON CONFLICT (word) DO NOTHING
   `);
 
+  await pool.query(`
+    ALTER TABLE session_summaries
+    ADD COLUMN IF NOT EXISTS pace_score NUMERIC(4,1),
+    ADD COLUMN IF NOT EXISTS sentence_score NUMERIC(4,1),
+    ADD COLUMN IF NOT EXISTS vocab_score NUMERIC(4,1)
+  `);
+
   logger.info("DB tables ready");
 }
 
-export async function saveSessionFluency(sessionSummaryId: number, score: number): Promise<void> {
-  await pool.query(
-    `UPDATE session_summaries SET fluency_score = $1 WHERE id = $2`,
-    [score, sessionSummaryId]
-  );
+export type SignalScores = {
+  paceScore: number;
+  sentenceScore: number;
+  vocabScore: number;
+};
+
+export async function saveSessionFluency(
+  sessionSummaryId: number,
+  score: number,
+  signals?: SignalScores
+): Promise<void> {
+  if (signals) {
+    await pool.query(
+      `UPDATE session_summaries
+       SET fluency_score = $1, pace_score = $2, sentence_score = $3, vocab_score = $4
+       WHERE id = $5`,
+      [score, signals.paceScore, signals.sentenceScore, signals.vocabScore, sessionSummaryId]
+    );
+  } else {
+    await pool.query(
+      `UPDATE session_summaries SET fluency_score = $1 WHERE id = $2`,
+      [score, sessionSummaryId]
+    );
+  }
   logger.info({ sessionSummaryId, score }, "Session fluency score saved");
 }
 
-export async function getLatestFluencyScore(userId: number): Promise<number | null> {
-  const result = await pool.query<{ fluency_score: string }>(
-    `SELECT fluency_score FROM session_summaries
+export type LatestFluencyResult = {
+  fluencyScore: number;
+  paceScore: number | null;
+  sentenceScore: number | null;
+  vocabScore: number | null;
+};
+
+export async function getLatestFluencyScore(userId: number): Promise<LatestFluencyResult | null> {
+  const result = await pool.query<{
+    fluency_score: string;
+    pace_score: string | null;
+    sentence_score: string | null;
+    vocab_score: string | null;
+  }>(
+    `SELECT fluency_score, pace_score, sentence_score, vocab_score
+     FROM session_summaries
      WHERE user_id = $1 AND fluency_score IS NOT NULL
      ORDER BY created_at DESC LIMIT 1`,
     [userId]
   );
   if (result.rows.length === 0) return null;
-  return parseFloat(result.rows[0].fluency_score);
+  const row = result.rows[0];
+  return {
+    fluencyScore: parseFloat(row.fluency_score),
+    paceScore: row.pace_score != null ? parseFloat(row.pace_score) : null,
+    sentenceScore: row.sentence_score != null ? parseFloat(row.sentence_score) : null,
+    vocabScore: row.vocab_score != null ? parseFloat(row.vocab_score) : null,
+  };
 }
 
 export async function getFluencyHistory(userId: number): Promise<Array<{ date: string; score: number }>> {

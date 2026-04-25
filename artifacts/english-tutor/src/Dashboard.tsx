@@ -30,6 +30,11 @@ type FluencyPoint = {
 };
 
 type ActivityDay = { date: string; count: number };
+type FluencyBreakdown = {
+  pace: number | null;
+  sentenceLength: number | null;
+  vocabulary: number | null;
+};
 
 type DashboardData = {
   totalSessions: number;
@@ -45,6 +50,7 @@ type DashboardData = {
   weekActivity: boolean[];
   fluencyHistory: FluencyPoint[];
   activityHistory: ActivityDay[];
+  fluencyBreakdown: FluencyBreakdown | null;
 };
 
 function formatDate(iso: string): string {
@@ -198,6 +204,49 @@ function FluencyChart({ history }: { history: FluencyPoint[] }) {
             </text>
           ))}
         </svg>
+      </div>
+    </div>
+  );
+}
+
+function SkillBar({ label, score, color }: { label: string; score: number | null; color: string }) {
+  if (score == null) return null;
+  const pct = ((score - 0) / 10) * 100;
+  const rounded = Math.round(score * 10) / 10;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm text-white/80 font-medium">{label}</span>
+        <span className="text-xs font-bold text-white/60 tabular-nums">{rounded}<span className="text-white/30">/10</span></span>
+      </div>
+      <div className="h-2.5 rounded-full bg-white/10 overflow-hidden">
+        <div
+          className={`h-full rounded-full bg-gradient-to-r ${color} transition-all duration-700`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function SkillBreakdownCard({ breakdown }: { breakdown: FluencyBreakdown }) {
+  const hasAny = breakdown.pace != null || breakdown.sentenceLength != null || breakdown.vocabulary != null;
+  if (!hasAny) return null;
+
+  return (
+    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-4">
+      <div className="flex items-center gap-2">
+        <h2 className="text-sm font-semibold text-white">Skills Breakdown</h2>
+        <span className="ml-auto text-xs text-white/30">from last session</span>
+      </div>
+      <div className="space-y-3.5">
+        <SkillBar label="Speaking Pace" score={breakdown.pace} color="from-sky-500 to-cyan-400" />
+        <SkillBar label="Sentence Length" score={breakdown.sentenceLength} color="from-violet-500 to-purple-400" />
+        <SkillBar label="Vocabulary Range" score={breakdown.vocabulary} color="from-emerald-500 to-teal-400" />
+      </div>
+    </div>
+  );
+}
       </div>
     </div>
   );
@@ -359,6 +408,10 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
 
                 {data.latestFluencyScore != null && (
                   <FluencyCard score={data.latestFluencyScore} />
+                )}
+
+                {data.fluencyBreakdown != null && (
+                  <SkillBreakdownCard breakdown={data.fluencyBreakdown} />
                 )}
 
                 <FluencyChart history={data.fluencyHistory ?? []} />
