@@ -2,12 +2,13 @@ import { WebSocket as NodeWS, WebSocketServer } from "ws";
 import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
 import jwt from "jsonwebtoken";
+import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
 import { logger } from "./lib/logger";
 import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
-const GEMINI_WS_URL = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${process.env.GEMINI_API_KEY}`;
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? "" });
 
 const COACH_ARIA_CORE = `
 You are Coach Aria, an enthusiastic, warm, and endlessly patient English conversation coach.
@@ -180,11 +181,10 @@ function logOutgoing(label: string, json: string): void {
   logger.info({ label, payload: truncated }, "→ Gemini");
 }
 
-// Send a message to Gemini with full logging
-function sendToGemini(ws: NodeWS, msg: unknown, label: string): void {
-  const json = JSON.stringify(msg);
+// Log a message being sent to Gemini via the SDK
+function logSend(label: string, payload: unknown): void {
+  const json = JSON.stringify(payload);
   logOutgoing(label, json);
-  ws.send(json);
 }
 
 export function attachGeminiLiveRelay(httpServer: Server): void {
@@ -215,7 +215,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
     const isOnboarding = scenario === "onboarding";
     const sessionId = randomBytes(8).toString("hex");
-    let geminiWs: NodeWS | null = null;
+    let geminiSession: Session | null = null;
     // True once setupComplete has been received — nothing is forwarded to Gemini before this
     let sessionReady = false;
     // Audio chunks that arrived before setupComplete; flushed right after
@@ -280,43 +280,30 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     }
 
     function forwardAudioChunk(raw: Buffer) {
-      if (!geminiWs || geminiWs.readyState !== NodeWS.OPEN) return;
+      if (!geminiSession) return;
       if (turnInterrupted) return;
       if (!inActivityWindow) return;
 
       const base64Audio = raw.toString("base64");
-      const audioMsg = {
-        realtimeInput: {
-          audio: {
-            mimeType: "audio/pcm;rate=16000",
-            data: base64Audio,
-          },
-        },
-      };
-      sendToGemini(geminiWs, audioMsg, "audio-chunk");
+      logSend("audio-chunk", { audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio.slice(0, 20) + "…" } });
+      geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio } });
     }
 
-    function connectToGemini() {
-      geminiWs = new NodeWS(GEMINI_WS_URL, {
-        headers: { "Content-Type": "application/json" },
-      });
+    async function connectToGemini() {
+      try {
+        const systemInstructionText = buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore, sessionVocabWord);
+        logger.info({ memories: userMemories.length }, "Connecting to Gemini Live via SDK");
 
-      geminiWs.on("open", () => {
-        logger.info("Gemini Live WebSocket opened");
-
-        const setupMsg = {
-          setup: {
-            model: "models/gemini-3.1-flash-live-preview",
+        geminiSession = await ai.live.connect({
+          model: "models/gemini-3.1-flash-live-preview",
+          config: {
+            responseModalities: [Modality.AUDIO],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             systemInstruction: {
-              parts: [{ text: buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore, sessionVocabWord) }],
-            },
-            generationConfig: {
-              responseModalities: ["AUDIO"],
+              parts: [{ text: systemInstructionText }],
             },
             realtimeInputConfig: {
-              automaticActivityDetection: {
-                disabled: true,
-              },
+              automaticActivityDetection: { disabled: true },
             },
             tools: [
               {
@@ -327,14 +314,14 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                         description:
                           "Call this after the user has answered all 3 assessment questions to report the assessed fluency level and a short encouraging message.",
                         parameters: {
-                          type: "OBJECT",
+                          type: Type.OBJECT,
                           properties: {
                             level: {
-                              type: "NUMBER",
+                              type: Type.NUMBER,
                               description: "Integer fluency score from 1 (beginner) to 10 (near-native).",
                             },
                             message: {
-                              type: "STRING",
+                              type: Type.STRING,
                               description: "A short, warm, encouraging sentence to show the user on their result screen.",
                             },
                           },
@@ -347,18 +334,18 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                         name: "log_grammar_error",
                         description: "Record a grammar mistake made by the user during the session.",
                         parameters: {
-                          type: "OBJECT",
+                          type: Type.OBJECT,
                           properties: {
                             original_text: {
-                              type: "STRING",
+                              type: Type.STRING,
                               description: "The incorrect sentence or phrase as the user said it.",
                             },
                             corrected_text: {
-                              type: "STRING",
+                              type: Type.STRING,
                               description: "The grammatically correct version of the sentence.",
                             },
                             mistake_type: {
-                              type: "STRING",
+                              type: Type.STRING,
                               description: "Category of the error, e.g. 'subject-verb agreement', 'tense', 'article', 'preposition'.",
                             },
                           },
@@ -371,14 +358,14 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                           "Save a personal fact about the user to remember across future sessions. " +
                           "Call this whenever you learn the user's name, hobby, job, native language, English goal, or any important detail.",
                         parameters: {
-                          type: "OBJECT",
+                          type: Type.OBJECT,
                           properties: {
                             key: {
-                              type: "STRING",
+                              type: Type.STRING,
                               description: "Short label for the fact, e.g. 'name', 'hobby', 'job', 'native_language', 'english_goal'.",
                             },
                             value: {
-                              type: "STRING",
+                              type: Type.STRING,
                               description: "The actual fact to remember, e.g. 'Raj', 'cricket', 'software engineer'.",
                             },
                           },
@@ -391,10 +378,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                           "Record that you have successfully taught a vocabulary word to the user this session. " +
                           "Call this after you have introduced the word, explained its meaning, and encouraged the user to use it.",
                         parameters: {
-                          type: "OBJECT",
+                          type: Type.OBJECT,
                           properties: {
                             word: {
-                              type: "STRING",
+                              type: Type.STRING,
                               description: "The vocabulary word that was taught, e.g. 'articulate'.",
                             },
                           },
@@ -405,251 +392,224 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
               },
             ],
           },
-        };
-        logger.info({ memories: userMemories.length }, "Sending setup to Gemini");
-        sendToGemini(geminiWs!, setupMsg, "setup");
-      });
+          callbacks: {
+            onopen: () => {
+              logger.info("Gemini Live WebSocket opened");
+            },
 
-      geminiWs.on("message", async (data: Buffer) => {
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(data.toString());
-        } catch {
-          return;
-        }
+            onmessage: (msg: LiveServerMessage) => {
+              void (async () => {
+                const topLevelKeys = Object.keys(msg).filter(
+                  (k) => (msg as unknown as Record<string, unknown>)[k] !== undefined
+                );
+                logger.info({ keys: topLevelKeys }, "← Gemini message");
 
-        // Log every Gemini message type so we can trace the full conversation flow
-        const topLevelKeys = Object.keys(msg);
-        logger.info({ keys: topLevelKeys }, "← Gemini message");
+                if (msg.setupComplete && !sessionReady) {
+                  sessionReady = true;
+                  logger.info("setupComplete received — session ready");
 
-        if (msg.setupComplete && !sessionReady) {
-          sessionReady = true;
-          logger.info("setupComplete received — session ready");
+                  // Discard any audio that arrived before setupComplete
+                  if (audioBuffer.length > 0) {
+                    logger.info({ chunks: audioBuffer.length }, "Discarding pre-setup buffered audio");
+                    audioBuffer = [];
+                  }
 
-          // Discard any audio that arrived before setupComplete — it was sent
-          // outside an activityStart/End window and would confuse Gemini.
-          if (audioBuffer.length > 0) {
-            logger.info({ chunks: audioBuffer.length }, "Discarding pre-setup buffered audio");
-            audioBuffer = [];
-          }
+                  // Trigger the initial AI greeting
+                  logger.info("Sending greeting trigger (activityStart + audio + activityEnd)");
+                  logSend("greeting-activityStart", { activityStart: {} });
+                  geminiSession!.sendRealtimeInput({ activityStart: {} });
 
-          // Trigger the initial AI greeting by simulating a brief user turn.
-          // Gemini Live with audio-only responses won't speak until it receives
-          // a user turn via activityStart -> audio -> activityEnd.
-          logger.info("Sending greeting trigger (activityStart + audio + activityEnd)");
-          sendToGemini(geminiWs!, { realtimeInput: { activityStart: {} } }, "greeting-activityStart");
-          const triggerBuf = Buffer.alloc(3200, 0); // 100ms silence at 16kHz 16-bit
-          for (let i = 0; i < 1600; i++) {
-            triggerBuf.writeInt16LE(Math.floor((Math.random() - 0.5) * 500), i * 2);
-          }
-          sendToGemini(geminiWs!, {
-            realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: triggerBuf.toString("base64") } },
-          }, "greeting-audio");
-          sendToGemini(geminiWs!, { realtimeInput: { activityEnd: {} } }, "greeting-activityEnd");
+                  const triggerBuf = Buffer.alloc(3200, 0); // 100ms silence at 16kHz 16-bit
+                  for (let i = 0; i < 1600; i++) {
+                    triggerBuf.writeInt16LE(Math.floor((Math.random() - 0.5) * 500), i * 2);
+                  }
+                  logSend("greeting-audio", { audio: { mimeType: "audio/pcm;rate=16000" } });
+                  geminiSession!.sendRealtimeInput({
+                    audio: { mimeType: "audio/pcm;rate=16000", data: triggerBuf.toString("base64") },
+                  });
 
-          if (clientWs.readyState === NodeWS.OPEN) {
-            clientWs.send(JSON.stringify({
-              type: "ready",
-              userId: userId ?? null,
-            }));
-          }
-          return;
-        }
+                  logSend("greeting-activityEnd", { activityEnd: {} });
+                  geminiSession!.sendRealtimeInput({ activityEnd: {} });
 
-        const serverContent = msg.serverContent as Record<string, unknown> | undefined;
-        if (serverContent) {
-          const modelTurn = serverContent.modelTurn as Record<string, unknown> | undefined;
-          if (modelTurn) {
-            if (!turnInterrupted) {
-              const parts = modelTurn.parts as Array<Record<string, unknown>> | undefined;
-              if (parts) {
-                for (const part of parts) {
-                  const inlineData = part.inlineData as Record<string, unknown> | undefined;
-                  if (inlineData) {
-                    const mimeType = inlineData.mimeType as string;
-                    const audioData = inlineData.data as string;
-                    if (mimeType && audioData && clientWs.readyState === NodeWS.OPEN) {
-                      aiSpeaking = true;
-                      clientWs.send(JSON.stringify({ type: "audio", mimeType, data: audioData }));
+                  if (clientWs.readyState === NodeWS.OPEN) {
+                    clientWs.send(JSON.stringify({ type: "ready", userId: userId ?? null }));
+                  }
+                  return;
+                }
+
+                if (msg.serverContent) {
+                  const serverContent = msg.serverContent;
+                  const modelTurn = serverContent.modelTurn;
+                  if (modelTurn) {
+                    if (!turnInterrupted) {
+                      const parts = modelTurn.parts;
+                      if (parts) {
+                        for (const part of parts) {
+                          const inlineData = part.inlineData;
+                          if (inlineData) {
+                            const mimeType = inlineData.mimeType;
+                            const audioData = inlineData.data;
+                            if (mimeType && audioData && clientWs.readyState === NodeWS.OPEN) {
+                              aiSpeaking = true;
+                              clientWs.send(JSON.stringify({ type: "audio", mimeType, data: audioData }));
+                            }
+                          }
+                        }
+                      }
+                    } else {
+                      logger.info("Dropping Gemini audio — turn interrupted");
+                    }
+                  }
+
+                  if (serverContent.turnComplete) {
+                    aiSpeaking = false;
+                    logger.info("turnComplete received from Gemini");
+                    clearInterrupted("turnComplete");
+                    if (clientWs.readyState === NodeWS.OPEN) {
+                      clientWs.send(JSON.stringify({ type: "turnComplete" }));
+                    }
+                  }
+
+                  // Forward input transcription to the client
+                  const inputTranscription = serverContent.inputTranscription;
+                  if (inputTranscription?.text) {
+                    if (clientWs.readyState === NodeWS.OPEN) {
+                      clientWs.send(JSON.stringify({ type: "transcript", text: inputTranscription.text }));
                     }
                   }
                 }
-              }
-            } else {
-              logger.info("Dropping Gemini audio — turn interrupted");
-            }
-          }
 
-          if (serverContent.turnComplete) {
-            aiSpeaking = false;
-            logger.info("turnComplete received from Gemini");
-            clearInterrupted("turnComplete");
-            if (clientWs.readyState === NodeWS.OPEN) {
-              clientWs.send(JSON.stringify({ type: "turnComplete" }));
-            }
-          }
+                // Handle function calls from Gemini
+                if (msg.toolCall) {
+                  const functionCalls = msg.toolCall.functionCalls;
+                  if (functionCalls && functionCalls.length > 0) {
+                    const functionResponses: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
 
-          // Forward input transcription (user's speech-to-text) to the client
-          const inputTranscription = serverContent.inputTranscription as { text?: string; final?: boolean } | undefined;
-          if (inputTranscription?.text && inputTranscription.final !== false) {
-            if (clientWs.readyState === NodeWS.OPEN) {
-              clientWs.send(JSON.stringify({ type: "transcript", text: inputTranscription.text }));
-            }
-          }
-        }
+                    for (const call of functionCalls) {
+                      const callId = call.id ?? "";
+                      const name = call.name ?? "";
+                      const args = call.args as Record<string, string> | undefined;
 
-        // Handle function calls from Gemini
-        const toolCall = msg.toolCall as Record<string, unknown> | undefined;
-        if (toolCall) {
-          const functionCalls = toolCall.functionCalls as Array<Record<string, unknown>> | undefined;
-          if (functionCalls && functionCalls.length > 0) {
-            const functionResponses: Array<Record<string, unknown>> = [];
+                      logger.info({ name, args }, "Tool call received from Gemini");
 
-            for (const call of functionCalls) {
-              const callId = call.id as string;
-              const name = call.name as string;
-              const args = call.args as Record<string, string> | undefined;
+                      if (name === "log_grammar_error" && args) {
+                        try {
+                          await logGrammarError(
+                            sessionId,
+                            args.original_text ?? "",
+                            args.corrected_text ?? "",
+                            args.mistake_type ?? "",
+                            userId
+                          );
+                          if (clientWs.readyState === NodeWS.OPEN) {
+                            clientWs.send(JSON.stringify({
+                              type: "grammar_correction",
+                              data: {
+                                original: args.original_text ?? "",
+                                corrected: args.corrected_text ?? "",
+                                type: args.mistake_type ?? "",
+                              },
+                            }));
+                            clientWs.send(JSON.stringify({
+                              type: "correction_prompt",
+                              original: args.original_text ?? "",
+                              corrected: args.corrected_text ?? "",
+                              mistake_type: args.mistake_type ?? "",
+                            }));
+                          }
+                          functionResponses.push({ id: callId, name, response: { output: "success" } });
+                        } catch (err) {
+                          logger.error({ err }, "Failed to log grammar error to DB");
+                          functionResponses.push({ id: callId, name, response: { output: "error", message: String(err) } });
+                        }
+                      }
 
-              logger.info({ name, args }, "Tool call received from Gemini");
+                      if (name === "save_user_memory" && args && userId) {
+                        try {
+                          await saveUserMemory(userId, args.key ?? "", args.value ?? "");
+                          sessionMemoriesSaved.push({ key: args.key ?? "", value: args.value ?? "" });
+                          functionResponses.push({ id: callId, name, response: { output: "success" } });
+                        } catch (err) {
+                          logger.error({ err }, "Failed to save user memory");
+                          functionResponses.push({ id: callId, name, response: { output: "error", message: String(err) } });
+                        }
+                      }
 
-              if (name === "log_grammar_error" && args) {
-                try {
-                  await logGrammarError(
-                    sessionId,
-                    args.original_text ?? "",
-                    args.corrected_text ?? "",
-                    args.mistake_type ?? "",
-                    userId
-                  );
-                  // Broadcast the correction to the frontend for real-time UI update
-                  if (clientWs.readyState === NodeWS.OPEN) {
-                    clientWs.send(JSON.stringify({
-                      type: "grammar_correction",
-                      data: {
-                        original: args.original_text ?? "",
-                        corrected: args.corrected_text ?? "",
-                        type: args.mistake_type ?? "",
-                      },
-                    }));
-                    // Also send a correction_prompt so the UI can show a "Repeat after me" banner
-                    clientWs.send(JSON.stringify({
-                      type: "correction_prompt",
-                      original: args.original_text ?? "",
-                      corrected: args.corrected_text ?? "",
-                      mistake_type: args.mistake_type ?? "",
-                    }));
+                      if (name === "complete_assessment" && args && userId) {
+                        const level = Math.round(Number(args.level ?? 5));
+                        const message = args.message ?? "Great job! You're on your way!";
+                        try {
+                          await saveInitialLevel(userId, Math.max(1, Math.min(10, level)));
+                          if (clientWs.readyState === NodeWS.OPEN) {
+                            clientWs.send(JSON.stringify({
+                              type: "assessment_complete",
+                              level: Math.max(1, Math.min(10, level)),
+                              message,
+                            }));
+                          }
+                          functionResponses.push({ id: callId, name, response: { output: "success" } });
+                        } catch (err) {
+                          logger.error({ err }, "Failed to save initial level from assessment");
+                          functionResponses.push({ id: callId, name, response: { output: "error", message: String(err) } });
+                        }
+                      }
+
+                      if (name === "mark_vocabulary_taught" && args && userId) {
+                        try {
+                          const word = args.word ?? "";
+                          await markVocabularyTaught(userId, word);
+                          if (clientWs.readyState === NodeWS.OPEN) {
+                            clientWs.send(JSON.stringify({ type: "vocabulary_taught", word }));
+                          }
+                          functionResponses.push({ id: callId, name, response: { output: "success" } });
+                        } catch (err) {
+                          logger.error({ err }, "Failed to mark vocabulary as taught");
+                          functionResponses.push({ id: callId, name, response: { output: "error", message: String(err) } });
+                        }
+                      }
+                    }
+
+                    if (functionResponses.length > 0 && geminiSession) {
+                      logSend("tool-response", { functionResponses });
+                      geminiSession.sendToolResponse({ functionResponses });
+                    }
                   }
-                  functionResponses.push({
-                    id: callId,
-                    response: { output: "success" },
-                  });
-                } catch (err) {
-                  logger.error({ err }, "Failed to log grammar error to DB");
-                  functionResponses.push({
-                    id: callId,
-                    response: { output: "error", message: String(err) },
-                  });
                 }
+              })();
+            },
+
+            onerror: (e: ErrorEvent) => {
+              logger.error({ message: e.message }, "Gemini Live session error");
+              if (clientWs.readyState === NodeWS.OPEN) {
+                clientWs.send(JSON.stringify({ type: "error", message: e.message }));
               }
+            },
 
-              if (name === "save_user_memory" && args && userId) {
-                try {
-                  await saveUserMemory(userId, args.key ?? "", args.value ?? "");
-                  sessionMemoriesSaved.push({ key: args.key ?? "", value: args.value ?? "" });
-                  functionResponses.push({
-                    id: callId,
-                    response: { output: "success" },
-                  });
-                } catch (err) {
-                  logger.error({ err }, "Failed to save user memory");
-                  functionResponses.push({
-                    id: callId,
-                    response: { output: "error", message: String(err) },
-                  });
-                }
+            onclose: (e: CloseEvent) => {
+              logger.info({ code: e.code, reason: e.reason }, "Gemini Live session closed");
+              geminiSession = null;
+              if (clientWs.readyState === NodeWS.OPEN) {
+                clientWs.send(JSON.stringify({ type: "error", message: `Gemini session closed (${e.code}): ${e.reason}` }));
+                clientWs.close();
               }
+            },
+          },
+        });
 
-              if (name === "complete_assessment" && args && userId) {
-                const level = Math.round(Number(args.level ?? 5));
-                const message = args.message ?? "Great job! You're on your way!";
-                try {
-                  await saveInitialLevel(userId, Math.max(1, Math.min(10, level)));
-                  if (clientWs.readyState === NodeWS.OPEN) {
-                    clientWs.send(JSON.stringify({
-                      type: "assessment_complete",
-                      level: Math.max(1, Math.min(10, level)),
-                      message,
-                    }));
-                  }
-                  functionResponses.push({
-                    id: callId,
-                    response: { output: "success" },
-                  });
-                } catch (err) {
-                  logger.error({ err }, "Failed to save initial level from assessment");
-                  functionResponses.push({
-                    id: callId,
-                    response: { output: "error", message: String(err) },
-                  });
-                }
-              }
-
-              if (name === "mark_vocabulary_taught" && args && userId) {
-                try {
-                  const word = args.word ?? "";
-                  await markVocabularyTaught(userId, word);
-                  if (clientWs.readyState === NodeWS.OPEN) {
-                    clientWs.send(JSON.stringify({
-                      type: "vocabulary_taught",
-                      word,
-                    }));
-                  }
-                  functionResponses.push({
-                    id: callId,
-                    response: { output: "success" },
-                  });
-                } catch (err) {
-                  logger.error({ err }, "Failed to mark vocabulary as taught");
-                  functionResponses.push({
-                    id: callId,
-                    response: { output: "error", message: String(err) },
-                  });
-                }
-              }
-            }
-
-            // Send function responses back so Gemini can continue the conversation
-            if (functionResponses.length > 0 && geminiWs && geminiWs.readyState === NodeWS.OPEN) {
-              sendToGemini(
-                geminiWs,
-                { toolResponse: { functionResponses } },
-                "tool-response"
-              );
-            }
-          }
-        }
-      });
-
-      geminiWs.on("close", (code, reason) => {
-        logger.info({ code, reason: reason.toString() }, "Gemini WebSocket closed");
+        logger.info("Gemini Live session established");
+      } catch (err) {
+        logger.error({ err }, "Failed to connect to Gemini Live");
         if (clientWs.readyState === NodeWS.OPEN) {
-          clientWs.send(JSON.stringify({ type: "error", message: `Gemini session closed (${code}): ${reason}` }));
+          clientWs.send(JSON.stringify({ type: "error", message: `Failed to connect: ${err instanceof Error ? err.message : String(err)}` }));
           clientWs.close();
         }
-      });
-
-      geminiWs.on("error", (err) => {
-        logger.error({ err }, "Gemini WebSocket error");
-        if (clientWs.readyState === NodeWS.OPEN) {
-          clientWs.send(JSON.stringify({ type: "error", message: err.message }));
-        }
-      });
+      }
     }
 
     connectToGemini();
 
     clientWs.on("message", (data: Buffer, isBinary: boolean) => {
-      if (!geminiWs || geminiWs.readyState !== NodeWS.OPEN) return;
+      if (!geminiSession) return;
 
       if (isBinary) {
         if (!sessionReady) {
@@ -676,30 +636,30 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           if (!sessionReady) return;
           inActivityWindow = true;
           clearInterrupted("activityStart");
-          if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
-            sendToGemini(geminiWs, { realtimeInput: { activityStart: {} } }, "activity-start");
+          if (geminiSession) {
+            logSend("activity-start", { activityStart: {} });
+            geminiSession.sendRealtimeInput({ activityStart: {} });
           }
         } else if (msg.type === "activityEnd") {
           if (!sessionReady) return;
           inActivityWindow = false;
-          if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
-            sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "activity-end");
+          if (geminiSession) {
+            logSend("activity-end", { activityEnd: {} });
+            geminiSession.sendRealtimeInput({ activityEnd: {} });
           }
         } else if (msg.type === "end_of_turn") {
           inActivityWindow = false;
           clearInterrupted("end_of_turn");
-          if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
-            sendToGemini(geminiWs, { realtimeInput: { activityEnd: {} } }, "activity-end");
+          if (geminiSession) {
+            logSend("activity-end (end_of_turn)", { activityEnd: {} });
+            geminiSession.sendRealtimeInput({ activityEnd: {} });
           }
         } else if (msg.type === "text") {
           clearInterrupted("new text turn");
-          const textMsg = {
-            clientContent: {
-              turns: [{ role: "user", parts: [{ text: msg.text }] }],
-              turnComplete: true,
-            },
-          };
-          sendToGemini(geminiWs, textMsg, "text-turn");
+          if (geminiSession) {
+            logSend("text-turn", { text: msg.text });
+            geminiSession.sendRealtimeInput({ text: String(msg.text ?? "") });
+          }
         }
       }
     });
@@ -710,8 +670,9 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         clearTimeout(interruptTimeout);
         interruptTimeout = null;
       }
-      if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
-        geminiWs.close();
+      if (geminiSession) {
+        geminiSession.close();
+        geminiSession = null;
       }
       // Always record this session so weekly activity dots are accurate
       if (userId) {
@@ -746,8 +707,9 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
     clientWs.on("error", (err) => {
       logger.error({ err }, "Browser WebSocket error");
-      if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
-        geminiWs.close();
+      if (geminiSession) {
+        geminiSession.close();
+        geminiSession = null;
       }
     });
   });
