@@ -231,7 +231,9 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
     setLoading(true);
     setError(null);
 
-    fetch(`${getApiBase()}/api/dashboard`, {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const params = new URLSearchParams({ tz });
+    fetch(`${getApiBase()}/api/dashboard?${params.toString()}`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((r) => {

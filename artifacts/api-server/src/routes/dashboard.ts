@@ -7,13 +7,32 @@ import { getLatestFluencyScore, getFluencyHistory } from "../db";
 
 const router = Router();
 
-function getIsoWeekMonday(date: Date): Date {
-  const d = new Date(date);
+function getLocalDateStringForTimezone(tz: string): string {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  return fmt.format(new Date());
+}
+
+function getIsoWeekMonday(localDateStr: string): string {
+  const d = new Date(localDateStr + "T00:00:00Z");
   const day = d.getUTCDay();
-  const diff = (day === 0 ? -6 : 1 - day);
+  const diff = day === 0 ? -6 : 1 - day;
   d.setUTCDate(d.getUTCDate() + diff);
-  d.setUTCHours(0, 0, 0, 0);
-  return d;
+  return d.toISOString().split("T")[0];
+}
+
+function sanitizeTimezone(tz: unknown): string {
+  if (typeof tz !== "string" || tz.length === 0 || tz.length > 60) return "UTC";
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return tz;
+  } catch {
+    return "UTC";
+  }
 }
 
 function extractUserId(authHeader: string | undefined): number | null {
@@ -32,6 +51,8 @@ router.get("/dashboard", async (req, res) => {
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
+
+  const tz = sanitizeTimezone(req.query["tz"]);
 
   try {
     const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, activityHistoryResult, latestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
@@ -60,12 +81,12 @@ router.get("/dashboard", async (req, res) => {
         [userId]
       ),
       pool.query<{ practiced_date: string }>(
-        `SELECT DISTINCT DATE(created_at) AS practiced_date
+        `SELECT DISTINCT DATE(created_at AT TIME ZONE $2) AS practiced_date
          FROM session_logs
          WHERE user_id = $1
-           AND created_at >= date_trunc('week', CURRENT_DATE)
-           AND created_at < date_trunc('week', CURRENT_DATE) + INTERVAL '7 days'`,
-        [userId]
+           AND (created_at AT TIME ZONE $2) >= date_trunc('week', NOW() AT TIME ZONE $2)
+           AND (created_at AT TIME ZONE $2) < date_trunc('week', NOW() AT TIME ZONE $2) + INTERVAL '7 days'`,
+        [userId, tz]
       ),
       pool.query<{ day: string; count: string }>(
         `SELECT DATE(created_at) AS day, COUNT(*) AS count
@@ -80,6 +101,10 @@ router.get("/dashboard", async (req, res) => {
       pool.query<{ total_sessions: string }>(
         `SELECT COUNT(*) AS total_sessions FROM session_logs WHERE user_id = $1`,
         [userId]
+      ),
+      pool.query(
+        `UPDATE users SET timezone = $2 WHERE id = $1`,
+        [userId, tz]
       ),
     ]);
 
@@ -107,15 +132,16 @@ router.get("/dashboard", async (req, res) => {
     });
 
     const practicedDates = new Set(weekActivityResult.rows.map((r) => r.practiced_date));
-    const weekStart = getIsoWeekMonday(new Date());
+    const todayLocalStr = getLocalDateStringForTimezone(tz);
+    const weekMondayStr = getIsoWeekMonday(todayLocalStr);
     const weekActivity: boolean[] = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(weekStart);
-      d.setDate(d.getDate() + i);
+      const d = new Date(weekMondayStr + "T00:00:00Z");
+      d.setUTCDate(d.getUTCDate() + i);
       const dateStr = d.toISOString().split("T")[0];
       return practicedDates.has(dateStr);
     });
 
-    logger.info({ userId, totalSessions, totalCorrections, currentStreak, latestFluencyScore }, "Dashboard data fetched");
+    logger.info({ userId, tz, totalSessions, totalCorrections, currentStreak, latestFluencyScore }, "Dashboard data fetched");
 
     res.json({
       totalSessions,

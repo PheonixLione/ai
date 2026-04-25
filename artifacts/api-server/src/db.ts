@@ -79,6 +79,11 @@ export async function initDb(): Promise<void> {
     ADD COLUMN IF NOT EXISTS initial_level INTEGER
   `);
 
+  await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS timezone VARCHAR(50) DEFAULT 'UTC'
+  `);
+
   logger.info("DB tables ready");
 }
 
