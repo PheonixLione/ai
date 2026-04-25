@@ -1,0 +1,58 @@
+Don't fix anything. The AI greets with "Aria is greeting 
+you" text but no audio plays. Then "Aria is speaking" 
+appears and audio works fine. I need to understand why 
+the first greeting has no audio. Answer everything:
+
+1. When a session starts, what is the exact sequence 
+   of events that triggers Aria's first greeting?
+   Show me the exact code that initiates the greeting —
+   is it triggered by a server event, a client message,
+   or something in the Gemini session setup?
+
+2. What is the difference between "Aria is greeting you"
+   state and "Aria is speaking" state? Are these two 
+   different sessionState values? Show me exactly where 
+   each is set and what triggers each one.
+
+3. When the greeting audio chunks arrive from Gemini,
+   are they being handled by the same enqueueAiAudio 
+   function as regular speech? Or is there a separate 
+   path for the greeting?
+
+4. Is there ANY difference in how the server handles 
+   Gemini audio during the greeting phase vs regular 
+   speech phase? Show me if there are any flags or 
+   state variables that could be blocking audio 
+   forwarding during greeting.
+
+5. Show me the exact sessionReady or setupComplete 
+   flow — when does the server consider the session 
+   ready, and when does it tell the browser the 
+   session is active?
+
+6. Is there a timing issue? Does the browser's 
+   AudioContext get initialized BEFORE the first 
+   greeting audio chunks arrive, or could the 
+   AudioContext still be in "suspended" state when 
+   the first chunks hit?
+
+7. Show me the greeting trigger on the server — 
+   is there a message sent to Gemini to start 
+   speaking, or does Gemini start automatically?
+   What exactly is sent and when?
+
+8. In the browser, what is the state of 
+   isAiSpeakingRef.current during the greeting phase?
+   Could any guard be blocking enqueueAiAudio from 
+   running during greeting?
+
+9. Show me the full flow of the first 5 server log 
+   lines after a session starts — specifically what 
+   happens between setupComplete and the first 
+   modelTurn audio chunk arriving.
+
+10. Is the greeting audio being sent to the browser 
+    at all? Add a temporary console.log inside 
+    enqueueAiAudio that logs "AUDIO CHUNK RECEIVED 
+    length: X" and tell me if it fires during 
+    the greeting phase.

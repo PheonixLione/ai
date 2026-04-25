@@ -1,0 +1,94 @@
+Root cause confirmed: AudioContext auto-suspends during 
+the 1-4 second gap between session start and Gemini's 
+first greeting audio arriving. When greeting chunks hit 
+enqueueAiAudio, resume() fails because there's no active 
+user gesture → chunks silently dropped → silence during 
+"Coach Aria is greeting you..."
+
+Fix with three changes:
+
+FIX 1 — Keep AudioContext alive during the greeting gap
+In startSession, after the warm-up buffer plays, 
+immediately start a silent oscillator to keep the 
+AudioContext engine warm until the first real chunk 
+arrives:
+
+// After warm-up buffer plays (line ~719):
+const keepAliveOsc = audioCtx.createOscillator();
+const keepAliveGain = audioCtx.createGain();
+keepAliveGain.gain.setValueAtTime(0, audioCtx.currentTime); // silent
+keepAliveOsc.connect(keepAliveGain);
+keepAliveGain.connect(audioCtx.destination);
+keepAliveOsc.start();
+keepAliveOscRef.current = keepAliveOsc; // store in a new ref
+
+// Stop it inside enqueueAiAudio when first real chunk arrives:
+if (keepAliveOscRef.current) {
+  try { keepAliveOscRef.current.stop(); } catch {}
+  keepAliveOscRef.current = null;
+}
+
+This prevents AudioContext from ever suspending during 
+the greeting gap because the engine is actively running 
+a (silent) node.
+
+FIX 2 — Remove the return on suspended state in 
+enqueueAiAudio, replace with a retry:
+
+// REPLACE this:
+if (audioCtxRef.current.state === "suspended") {
+  try { await audioCtxRef.current.resume(); }
+  catch { setShowAudioPrompt(true); return; }
+}
+if (audioCtxRef.current.state !== "running") {
+  setShowAudioPrompt(true); return;
+}
+
+// WITH this:
+if (audioCtxRef.current.state !== "running") {
+  try { 
+    await audioCtxRef.current.resume(); 
+  } catch {
+    // resume failed — queue chunk for retry
+    pendingGreetingChunks.current.push({ base64Data, mimeType });
+    setShowAudioPrompt(true);
+    return;
+  }
+}
+
+// After successful resume, drain any queued chunks first:
+if (pendingGreetingChunks.current.length > 0) {
+  const queued = [...pendingGreetingChunks.current];
+  pendingGreetingChunks.current = [];
+  for (const chunk of queued) {
+    await enqueueAiAudio(chunk.base64Data, chunk.mimeType);
+  }
+}
+
+Add pendingGreetingChunks as a new ref:
+const pendingGreetingChunks = useRef
+  Array<{ base64Data: string; mimeType?: string }>
+>([]);
+
+FIX 3 — Add a tap-to-resume handler that drains queued chunks
+When setShowAudioPrompt(true) fires and user taps the 
+"Tap to resume audio" toast:
+
+const handleResumeAudio = async () => {
+  setShowAudioPrompt(false);
+  if (!audioCtxRef.current) return;
+  await audioCtxRef.current.resume();
+  // drain any chunks that were queued during suspension
+  if (pendingGreetingChunks.current.length > 0) {
+    const queued = [...pendingGreetingChunks.current];
+    pendingGreetingChunks.current = [];
+    for (const chunk of queued) {
+      await enqueueAiAudio(chunk.base64Data, chunk.mimeType);
+    }
+  }
+};
+
+Also clean up keepAliveOscRef in stopAiAudio() and 
+stopSession() — call .stop() on it if it exists.
+
+Do not change anything else.

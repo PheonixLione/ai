@@ -306,6 +306,8 @@ export default function App() {
   const needsSpeechStateResetRef = useRef(false);
   const connTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const assessmentTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keepAliveOscRef = useRef<OscillatorNode | null>(null);
+  const pendingGreetingChunks = useRef<Array<{ base64Data: string; mimeType?: string }>>([]);
 
   const fetchStreakData = useCallback(async (authToken: string) => {
     try {
@@ -383,6 +385,10 @@ export default function App() {
   }, []);
 
   const stopAiAudio = useCallback(() => {
+    if (keepAliveOscRef.current) {
+      try { keepAliveOscRef.current.stop(); } catch {}
+      keepAliveOscRef.current = null;
+    }
     if (masterGainRef.current && audioCtxRef.current) {
       const now = audioCtxRef.current.currentTime;
       masterGainRef.current.gain.cancelScheduledValues(0);
@@ -397,30 +403,28 @@ export default function App() {
     isAiSpeakingRef.current = false;
   }, []);
 
-  const handleResumeAudio = useCallback(async () => {
-    if (!audioCtxRef.current) return;
-    try {
-      await audioCtxRef.current.resume();
-    } catch {}
-    if (audioCtxRef.current.state === "running") {
-      setShowAudioPrompt(false);
-    }
-  }, []);
-
   const enqueueAiAudio = useCallback(
     async (base64Data: string, mimeType?: string) => {
       if (!audioCtxRef.current || !masterGainRef.current) return;
 
-      // FIX 1: Await resume so audio is never scheduled while the context is suspended
-      if (audioCtxRef.current.state === "suspended") {
+      // Stop the keep-alive oscillator on the very first real audio chunk
+      if (keepAliveOscRef.current) {
+        try { keepAliveOscRef.current.stop(); } catch {}
+        keepAliveOscRef.current = null;
+      }
+
+      // Resume if suspended; queue chunk for later if resume fails (no user gesture)
+      if (audioCtxRef.current.state !== "running") {
         try {
           await audioCtxRef.current.resume();
         } catch {
+          pendingGreetingChunks.current.push({ base64Data, mimeType });
           setShowAudioPrompt(true);
           return;
         }
       }
       if (audioCtxRef.current.state !== "running") {
+        pendingGreetingChunks.current.push({ base64Data, mimeType });
         setShowAudioPrompt(true);
         return;
       }
@@ -488,6 +492,23 @@ export default function App() {
     []
   );
 
+  const handleResumeAudio = useCallback(async () => {
+    if (!audioCtxRef.current) return;
+    try {
+      await audioCtxRef.current.resume();
+    } catch {}
+    if (audioCtxRef.current.state === "running") {
+      setShowAudioPrompt(false);
+      if (pendingGreetingChunks.current.length > 0) {
+        const queued = [...pendingGreetingChunks.current];
+        pendingGreetingChunks.current = [];
+        for (const chunk of queued) {
+          await enqueueAiAudio(chunk.base64Data, chunk.mimeType);
+        }
+      }
+    }
+  }, [enqueueAiAudio]);
+
   const stopSession = useCallback((showError?: { message: string }) => {
     sessionActiveRef.current = false;
     isMicActiveRef.current = false;
@@ -499,6 +520,7 @@ export default function App() {
     }
 
     stopAiAudio();
+    pendingGreetingChunks.current = [];
 
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
@@ -717,6 +739,17 @@ export default function App() {
       warmUpSrc.buffer = warmUpBuf;
       warmUpSrc.connect(audioCtx.destination);
       warmUpSrc.start();
+
+      // Keep the AudioContext engine active during the 1-4s greeting gap so it
+      // never auto-suspends before Gemini's first audio chunk arrives.
+      // The oscillator is silent (gain=0) and stopped by enqueueAiAudio on first chunk.
+      const keepAliveOsc = audioCtx.createOscillator();
+      const keepAliveGain = audioCtx.createGain();
+      keepAliveGain.gain.setValueAtTime(0, audioCtx.currentTime);
+      keepAliveOsc.connect(keepAliveGain);
+      keepAliveGain.connect(audioCtx.destination);
+      keepAliveOsc.start();
+      keepAliveOscRef.current = keepAliveOsc;
 
       const masterGain = audioCtx.createGain();
       masterGain.gain.value = 1;
