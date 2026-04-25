@@ -6,6 +6,7 @@ import ort from "onnxruntime-node";
 import jwt from "jsonwebtoken";
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
 import { logger } from "./lib/logger";
+import { processVadChunk, createVadChunkState, type VadChunkState } from "./lib/vad-chunk.js";
 import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
 import { VAD_MODEL_PATH, loadAndVerifyVadSession } from "./vad-bootstrap";
 
@@ -265,30 +266,12 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
 
     // ---------------------------------------------------------------------------
-    // Silero VAD — per-connection LSTM state
-    // Each user's audio stream is independent, so the LSTM hidden/cell state must
-    // be maintained separately per connection to avoid cross-user contamination.
-    // These tensors are updated after every VAD inference call.
+    // Silero VAD — per-connection ring-buffer and LSTM state
+    // Each user's audio stream is independent; state is isolated per WebSocket
+    // connection.  The windowing/gating logic lives in lib/vad-chunk.ts so it
+    // can be exercised by unit tests without a live ONNX session.
     // ---------------------------------------------------------------------------
-    // Combined LSTM hidden+cell state tensor: shape [2, 1, 128]
-    // The Silero VAD v5 ONNX export packs both h and c into a single "state" tensor.
-    // Typed as ArrayBufferLike to be compatible with the ort.Tensor data property.
-    let vadState: Float32Array<ArrayBufferLike> = new Float32Array(2 * 1 * 128).fill(0);
-
-    // Ring buffer for VAD windowing: accumulated Float32 samples waiting to be scored.
-    // The Silero VAD v5 model must receive exactly 512 samples per inference call
-    // (larger or non-multiples-of-512 chunks may cause internal ONNX shape errors).
-    // Incoming PCM chunks are accumulated here and consumed in 512-sample windows.
-    const VAD_WINDOW = 512; // samples per Silero inference call (32ms at 16kHz)
-    let vadRingBuf = new Float32Array(VAD_WINDOW * 4); // pre-allocated ring buffer
-    let vadRingLen = 0; // number of valid samples currently in vadRingBuf
-
-    // Raw PCM chunks (Int16 LE, as received from the browser) that are waiting for
-    // VAD confirmation. Populated when accumulated samples are still < 512 so no
-    // window can be scored yet. Flushed to Gemini once speech is confirmed (score
-    // >= VAD_THRESHOLD on at least one window); discarded when all windows are
-    // non-speech. This ensures no speech audio is lost for sub-512-sample chunks.
-    let vadPendingRaw: Buffer[] = [];
+    let vadChunkState: VadChunkState = createVadChunkState();
 
     // Serialisation queue for VAD inference: each chunk's processing is chained onto
     // this promise so that chunks are always processed in strict arrival order.
@@ -399,110 +382,49 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       // ---------------------------------------------------------------------------
       if (vadSession) {
         try {
-          // Enqueue this raw chunk immediately so it can be flushed to Gemini later
-          // if and when a 512-sample window confirms speech. The pending queue holds
-          // all raw bytes that have not yet been confirmed or denied by VAD.
-          vadPendingRaw.push(raw);
+          const vadAction = await processVadChunk(
+            raw,
+            vadChunkState,
+            // Cast: ort.InferenceSession is a strict superset of VadSessionLike;
+            // the cast lets the function stay dependency-free of onnxruntime-node.
+            vadSession as unknown as Parameters<typeof processVadChunk>[2],
+            ort as unknown as Parameters<typeof processVadChunk>[3]
+          );
 
-          // Convert incoming Int16 little-endian PCM to Float32 normalised to [-1, 1]
-          // and append to the per-connection ring buffer.
-          const numSamples = Math.floor(raw.length / 2); // 2 bytes per Int16 sample
-          if (numSamples > 0) {
-            // Grow the ring buffer if the incoming chunk is unusually large
-            if (vadRingLen + numSamples > vadRingBuf.length) {
-              const bigger = new Float32Array(vadRingLen + numSamples + VAD_WINDOW);
-              bigger.set(vadRingBuf.subarray(0, vadRingLen));
-              vadRingBuf = bigger;
+          // Re-check all gating conditions after the async inference calls.
+          // State variables (turnInterrupted, inActivityWindow, geminiSession) may have
+          // changed while awaiting — e.g. a barge-in may have arrived mid-inference.
+          if (!geminiSession || turnInterrupted || !inActivityWindow) {
+            vadChunkState.vadPendingRaw = [];
+            return;
+          }
+
+          if (vadAction.kind === "buffering") {
+            // Accumulated samples still < 512: no window scored yet.
+            logger.debug({ bytes: raw.length, vadRingLen: vadChunkState.vadRingLen, pending: vadChunkState.vadPendingRaw.length }, "VAD: buffering (< 1 window accumulated)");
+            return;
+          } else if (vadAction.kind === "discard") {
+            logger.debug({ bytes: raw.length }, "VAD: non-speech — pending queue discarded");
+            return;
+          } else {
+            // kind === "flush": at least one window confirmed speech
+            logger.debug({ pending: vadAction.chunks.length }, "VAD: speech confirmed — flushing pending queue");
+            for (const pendingChunk of vadAction.chunks) {
+              geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
             }
-            for (let i = 0; i < numSamples; i++) {
-              // Divide by 32768 to normalise Int16 range (-32768..32767) to [-1, 1]
-              vadRingBuf[vadRingLen + i] = raw.readInt16LE(i * 2) / 32768.0;
-            }
-            vadRingLen += numSamples;
-
-            // Process all complete 512-sample windows from the ring buffer.
-            // At least one window with confidence >= VAD_THRESHOLD means speech was
-            // detected. windowsProcessed === 0 means we haven't yet accumulated
-            // enough samples to score any window; the raw chunk stays in vadPendingRaw
-            // and will be re-evaluated when the next chunk arrives.
-            let chunkHasSpeech = false;
-            let windowsProcessed = 0;
-            while (vadRingLen >= VAD_WINDOW) {
-              const window = vadRingBuf.slice(0, VAD_WINDOW); // extract one window
-
-              // Build ONNX tensors for Silero VAD v5:
-              //   input — exactly 512 Float32 samples [1, 512]
-              //   state — combined LSTM hidden+cell state [2, 1, 128]
-              //   sr    — sample rate scalar (16000 Hz)
-              const inputTensor = new ort.Tensor("float32", window, [1, VAD_WINDOW]);
-              const stateTensor = new ort.Tensor("float32", vadState, [2, 1, 128]);
-              const srTensor    = new ort.Tensor("int64", BigInt64Array.from([BigInt(16000)]), [1]);
-
-              const results = await vadSession.run({        // eslint-disable-line no-await-in-loop
-                input: inputTensor,
-                state: stateTensor,
-                sr: srTensor,
-              });
-
-              // Update LSTM state for continuity; slide the ring buffer forward by one window.
-              // State is always updated even for non-speech windows so the model retains
-              // temporal context across the entire audio stream.
-              vadState = results["stateN"].data as Float32Array<ArrayBufferLike>;
-              vadRingBuf.copyWithin(0, VAD_WINDOW, vadRingLen);
-              vadRingLen -= VAD_WINDOW;
-              windowsProcessed++;
-
-              const confidence = (results["output"].data as Float32Array)[0];
-              if (confidence >= VAD_THRESHOLD) {
-                chunkHasSpeech = true;
-                // Continue processing remaining windows so LSTM state stays current.
-              }
-            }
-
-            // Re-check all gating conditions after the async inference calls.
-            // State variables (turnInterrupted, inActivityWindow, geminiSession) may have
-            // changed while awaiting — e.g. a barge-in may have arrived mid-inference.
-            // Discard the pending queue on stale state to avoid sending orphaned audio.
-            if (!geminiSession || turnInterrupted || !inActivityWindow) {
-              vadPendingRaw = [];
-              return;
-            }
-
-            if (windowsProcessed === 0) {
-              // Accumulated samples still < 512: no window scored yet.
-              // The raw chunk is already in vadPendingRaw; do nothing further here.
-              // It will be re-evaluated together with the next incoming chunk(s).
-              logger.debug({ bytes: raw.length, vadRingLen, pending: vadPendingRaw.length }, "VAD: buffering (< 1 window accumulated)");
-              return;
-            } else if (!chunkHasSpeech) {
-              // All scored windows were below threshold — discard all pending audio.
-              // No speech was detected across the accumulated windows.
-              logger.debug({ bytes: raw.length, windowsProcessed }, "VAD: non-speech — pending queue discarded");
-              vadPendingRaw = [];
-              return;
-            } else {
-              // At least one window confirmed speech — flush the entire pending queue
-              // to Gemini. This includes sub-512-sample chunks from earlier calls that
-              // were buffered while waiting for enough data to score a full window.
-              logger.debug({ pending: vadPendingRaw.length, windowsProcessed }, "VAD: speech confirmed — flushing pending queue");
-              for (const pendingChunk of vadPendingRaw) {
-                geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
-              }
-              vadPendingRaw = [];
-              return; // Already sent; skip the unconditional send below.
-            }
+            return; // Already sent; skip the unconditional send below.
           }
         } catch (err) {
           // If VAD inference throws for any reason (e.g. unexpected tensor shape),
           // log a warning and flush all pending raw audio (including the current chunk)
           // so that a VAD failure never silences the user.
-          logger.warn({ err, bytes: raw.length, pending: vadPendingRaw.length }, "VAD inference error — flushing pending queue as fallback");
+          logger.warn({ err, bytes: raw.length, pending: vadChunkState.vadPendingRaw.length }, "VAD inference error — flushing pending queue as fallback");
           if (geminiSession && !turnInterrupted && inActivityWindow) {
-            for (const pendingChunk of vadPendingRaw) {
+            for (const pendingChunk of vadChunkState.vadPendingRaw) {
               geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
             }
           }
-          vadPendingRaw = [];
+          vadChunkState.vadPendingRaw = [];
           return; // Pending queue already flushed (or discarded); skip the send below.
         }
       }
