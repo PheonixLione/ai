@@ -263,6 +263,8 @@ export default function App() {
   const [authUsername, setAuthUsername] = useState<string | null>(() => localStorage.getItem("auth_username"));
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>("welcome");
   const [assessmentResult, setAssessmentResult] = useState<{ level: number; message: string } | null>(null);
+  const [assessmentSkipped, setAssessmentSkipped] = useState(false);
+  const [showSkipButton, setShowSkipButton] = useState(false);
 
   const [sessionState, setSessionState] = useState<SessionState>("idle");
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
@@ -293,6 +295,7 @@ export default function App() {
   const animFrameRef = useRef<number>(0);
   const sessionActiveRef = useRef(false);
   const connTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const assessmentTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchStreakData = useCallback(async (authToken: string) => {
     try {
@@ -477,6 +480,42 @@ export default function App() {
     }
   }, [stopAiAudio]);
 
+  const skipAssessment = useCallback(async () => {
+    if (assessmentTimeoutRef.current) {
+      clearTimeout(assessmentTimeoutRef.current);
+      assessmentTimeoutRef.current = null;
+    }
+    setShowSkipButton(false);
+    stopSession();
+    const DEFAULT_LEVEL = 5;
+    const authToken = localStorage.getItem("auth_token");
+    let saved = false;
+    if (authToken) {
+      for (let attempt = 0; attempt < 2 && !saved; attempt++) {
+        try {
+          const res = await fetch(`${getApiBase()}/api/save-initial-level`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+            body: JSON.stringify({ level: DEFAULT_LEVEL }),
+          });
+          if (res.ok) {
+            saved = true;
+          }
+        } catch {
+        }
+      }
+    }
+    if (!saved) {
+      setSessionState("error");
+      setStatusText("Couldn't save your level — please check your connection and try again.");
+      setShowSkipButton(true);
+      return;
+    }
+    setAssessmentSkipped(true);
+    setAssessmentResult({ level: DEFAULT_LEVEL, message: "We've set your starting level to 5. You can always adjust it as you practice!" });
+    setOnboardingStep("result");
+  }, [stopSession]);
+
   const interruptAi = useCallback(() => {
     if (!sessionActiveRef.current) return;
     if (!isAiSpeakingRef.current) return;
@@ -553,6 +592,12 @@ export default function App() {
       } else if (type === "assessment_complete") {
         const level = msg.level as number;
         const message = msg.message as string;
+        if (assessmentTimeoutRef.current) {
+          clearTimeout(assessmentTimeoutRef.current);
+          assessmentTimeoutRef.current = null;
+        }
+        setShowSkipButton(false);
+        setAssessmentSkipped(false);
         stopSession();
         setAssessmentResult({ level, message });
         setOnboardingStep("result");
@@ -768,6 +813,27 @@ export default function App() {
     };
   }, [interruptAi]);
 
+  useEffect(() => {
+    if (screen === "onboarding" && onboardingStep === "assessment") {
+      setShowSkipButton(false);
+      assessmentTimeoutRef.current = setTimeout(() => {
+        setShowSkipButton(true);
+      }, 3 * 60 * 1000);
+    } else {
+      if (assessmentTimeoutRef.current) {
+        clearTimeout(assessmentTimeoutRef.current);
+        assessmentTimeoutRef.current = null;
+      }
+      setShowSkipButton(false);
+    }
+    return () => {
+      if (assessmentTimeoutRef.current) {
+        clearTimeout(assessmentTimeoutRef.current);
+        assessmentTimeoutRef.current = null;
+      }
+    };
+  }, [screen, onboardingStep]);
+
   // ── Auth screen ──
   if (screen === "auth") {
     return <AuthScreen onAuth={handleAuth} />;
@@ -934,6 +1000,20 @@ export default function App() {
           <p className="text-white/30 text-xs">
             {sessionState === "ai-speaking" ? "Tap to interrupt" : sessionState === "listening" ? "Speak naturally — pause when done" : ""}
           </p>
+
+          {(showSkipButton || sessionState === "error") && (
+            <div className="flex flex-col items-center gap-2 mt-2">
+              {showSkipButton && sessionState !== "error" && (
+                <p className="text-white/40 text-xs">Taking longer than expected?</p>
+              )}
+              <button
+                onClick={skipAssessment}
+                className="px-5 py-2 rounded-full bg-white/10 hover:bg-white/20 text-white/70 hover:text-white text-sm font-medium transition-all active:scale-95 border border-white/10"
+              >
+                Skip Assessment
+              </button>
+            </div>
+          )}
         </div>
         <style>{`
           @keyframes wave { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
@@ -956,8 +1036,13 @@ export default function App() {
 
         <div className="relative z-10 w-full max-w-sm text-center space-y-8">
           <div className="space-y-2">
-            <p className="text-indigo-400 text-sm font-medium uppercase tracking-widest">Assessment Complete</p>
+            <p className="text-indigo-400 text-sm font-medium uppercase tracking-widest">
+              {assessmentSkipped ? "Starting Level Set" : "Assessment Complete"}
+            </p>
             <h1 className="text-3xl font-bold text-white">Your Starting Level</h1>
+            {assessmentSkipped && (
+              <p className="text-white/50 text-sm">Don't worry — Aria will fine-tune this as you practice.</p>
+            )}
           </div>
 
           <div className="relative mx-auto w-40 h-40">
@@ -991,6 +1076,7 @@ export default function App() {
               setScreen("app");
               setOnboardingStep("welcome");
               setAssessmentResult(null);
+              setAssessmentSkipped(false);
             }}
             className="w-full py-4 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900"
           >
