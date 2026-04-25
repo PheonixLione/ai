@@ -260,7 +260,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             },
             generationConfig: {
               responseModalities: ["AUDIO"],
-              inputAudioTranscription: {},
             },
             realtimeInputConfig: {
               automaticActivityDetection: {
