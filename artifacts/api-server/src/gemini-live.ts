@@ -288,6 +288,10 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
 
     // Guard: true while activityStart has been forwarded to Gemini and activityEnd has not yet been sent
     let activitySignalSent = false;
+    // Number of audio chunks actually forwarded to Gemini in the current activity window.
+    // Reset to 0 on every activityStart. Used to guard activityEnd — Gemini rejects an
+    // empty activity window (activityStart + activityEnd with no audio) with a 1007 error.
+    let audioChunksSentThisTurn = 0;
 
     // Rolling event trail — last 30 state transitions for 1007 post-mortem diagnosis
     const EVENT_TRAIL_SIZE = 30;
@@ -419,6 +423,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
             logger.debug({ pending: vadAction.chunks.length }, "VAD: speech confirmed — flushing pending queue");
             for (const pendingChunk of vadAction.chunks) {
               geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
+              audioChunksSentThisTurn++;
             }
             return; // Already sent; skip the unconditional send below.
           }
@@ -434,6 +439,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           if (geminiSession && !turnInterrupted && inActivityWindow && !aiSpeaking) {
             for (const pendingChunk of vadChunkState.vadPendingRaw) {
               geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
+              audioChunksSentThisTurn++;
             }
           }
           vadChunkState.vadPendingRaw = [];
@@ -460,6 +466,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
       const base64Audio = raw.toString("base64");
       logger.debug({ ts, bytes, inActivityWindow, turnInterrupted, sessionReady }, "audio-chunk → Gemini (no-VAD)");
       geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio } });
+      audioChunksSentThisTurn++;
     }
 
     async function connectToGemini() {
@@ -885,6 +892,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           const beforeInActivity = inActivityWindow;
           inActivityWindow = true;
           activitySignalSent = true;
+          audioChunksSentThisTurn = 0;
           logger.info({ ts: Date.now(), event: "activityStart", before: { inActivityWindow: beforeInActivity, activitySignalSent: false }, after: { inActivityWindow: true, activitySignalSent: true } }, "state: activityStart");
           clearInterrupted("activityStart");
           trailPush("activityStart");
@@ -906,8 +914,23 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
             return;
           }
           const beforeInActivity = inActivityWindow;
+          // Clear any VAD-pending chunks that never completed a window — prevents
+          // leftover audio from a discarded turn bleeding into the next activity window.
+          vadChunkState.vadPendingRaw = [];
           inActivityWindow = false;
           activitySignalSent = false;
+          // Guard: if VAD discarded all audio this turn, Gemini never received any
+          // audio between activityStart and activityEnd. Sending activityEnd in that
+          // state causes a 1007 "Precondition check failed" crash. Skip the send and
+          // reset state cleanly — the turn is simply abandoned.
+          if (audioChunksSentThisTurn === 0) {
+            logger.warn({ ts: Date.now(), inActivityWindow: beforeInActivity }, "activityEnd skipped — no audio was forwarded to Gemini this turn (VAD discarded all chunks)");
+            trailPush("activityEnd-SKIPPED-no-audio-sent");
+            if (clientWs.readyState === NodeWS.OPEN) {
+              clientWs.send(JSON.stringify({ type: "activityState", active: false }));
+            }
+            return;
+          }
           logger.info({ ts: Date.now(), event: "activityEnd", before: { inActivityWindow: beforeInActivity, activitySignalSent: true }, after: { inActivityWindow: false, activitySignalSent: false } }, "state: activityEnd");
           trailPush("activityEnd");
           if (geminiSession) {
