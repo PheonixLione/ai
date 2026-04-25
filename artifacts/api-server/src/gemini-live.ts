@@ -194,7 +194,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     const reqUrl = new URL(req.url ?? "/", "http://localhost");
     const scenario = reqUrl.searchParams.get("scenario");
     const token = reqUrl.searchParams.get("token");
-    const resumptionToken = reqUrl.searchParams.get("resumption_token");
 
     // Verify JWT — reject connection if invalid
     let userId: number | null = null;
@@ -230,8 +229,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     let turnInterrupted = false;
     let interruptTimeout: ReturnType<typeof setTimeout> | null = null;
 
-    // Latest Gemini session resumption token — forwarded to client for persistence
-    let latestResumptionHandle: string | null = null;
     // Facts saved via save_user_memory this session — used for auto-summary on disconnect
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
 
@@ -310,7 +307,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         const setupMsg = {
           setup: {
             model: "models/gemini-3.1-flash-live-preview",
-            ...(resumptionToken ? { sessionResumption: { handle: resumptionToken } } : {}),
             systemInstruction: {
               parts: [{ text: buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore, sessionVocabWord) }],
             },
@@ -410,7 +406,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             ],
           },
         };
-        logger.info({ hasResumption: !!resumptionToken, memories: userMemories.length }, "Sending setup to Gemini");
+        logger.info({ memories: userMemories.length }, "Sending setup to Gemini");
         sendToGemini(geminiWs!, setupMsg, "setup");
       });
 
@@ -455,7 +451,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             clientWs.send(JSON.stringify({
               type: "ready",
               userId: userId ?? null,
-              session_token: resumptionToken ?? null,
             }));
           }
           return;
@@ -500,17 +495,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "transcript", text: inputTranscription.text }));
             }
-          }
-        }
-
-        // Capture session resumption tokens from Gemini and forward to client
-        const resumptionUpdate = msg.sessionResumptionUpdate as
-          | { handle?: string; newSessionCanBeResumed?: boolean }
-          | undefined;
-        if (resumptionUpdate?.handle) {
-          latestResumptionHandle = resumptionUpdate.handle;
-          if (clientWs.readyState === NodeWS.OPEN) {
-            clientWs.send(JSON.stringify({ type: "session_token", token: resumptionUpdate.handle }));
           }
         }
 
@@ -757,10 +741,6 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         } catch (err) {
           logger.warn({ err }, "Failed to update user streak on session end");
         }
-      }
-      // Log whether we have a resumption handle for debugging
-      if (latestResumptionHandle) {
-        logger.info({ userId }, "Session ended with valid resumption handle");
       }
     });
 

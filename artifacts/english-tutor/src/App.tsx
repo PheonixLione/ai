@@ -47,10 +47,7 @@ function getApiBase(): string {
 
 function getWsUrl(scenario: string, token: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const storedUserId = localStorage.getItem("auth_user_id");
-  const resumptionToken = storedUserId ? localStorage.getItem(`session_token_uid_${storedUserId}`) : null;
   const params = new URLSearchParams({ scenario, token });
-  if (resumptionToken) params.set("resumption_token", resumptionToken);
   return `${proto}//${window.location.host}${WS_PATH}?${params.toString()}`;
 }
 
@@ -362,7 +359,6 @@ export default function App() {
     localStorage.removeItem("auth_token");
     localStorage.removeItem("auth_username");
     localStorage.removeItem("auth_user_id");
-    if (storedUserId) localStorage.removeItem(`session_token_uid_${storedUserId}`);
     setToken(null);
     setAuthUsername(null);
     setScreen("auth");
@@ -583,12 +579,6 @@ export default function App() {
           fluencySignalsRef.current.wordCounts.push(wordCount);
           fluencySignalsRef.current.longWordCounts.push(longWordCount);
         }
-      } else if (type === "session_token") {
-        const sessionToken = msg.token as string | undefined;
-        const storedUserId = localStorage.getItem("auth_user_id");
-        if (sessionToken && storedUserId) {
-          localStorage.setItem(`session_token_uid_${storedUserId}`, sessionToken);
-        }
       } else if (type === "assessment_complete") {
         const level = msg.level as number;
         const message = msg.message as string;
@@ -773,6 +763,18 @@ export default function App() {
   useEffect(() => {
     return () => { stopSession(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // One-time cleanup: purge any stale Gemini session resumption tokens that
+  // were stored by previous versions of the app. These caused Aria to resume
+  // old sessions mid-stream, leading to garbled openings.
+  useEffect(() => {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith("session_token_uid_")) keysToRemove.push(key);
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
   }, []);
 
   // Check onboarding status on initial load when already authenticated
