@@ -61,7 +61,7 @@ router.get("/dashboard", async (req, res) => {
       ),
       pool.query<{ practiced_date: string }>(
         `SELECT DISTINCT DATE(created_at) AS practiced_date
-         FROM session_summaries
+         FROM session_logs
          WHERE user_id = $1
            AND created_at >= date_trunc('week', CURRENT_DATE)
            AND created_at < date_trunc('week', CURRENT_DATE) + INTERVAL '7 days'`,

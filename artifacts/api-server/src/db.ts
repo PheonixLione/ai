@@ -60,6 +60,20 @@ export async function initDb(): Promise<void> {
     ADD COLUMN IF NOT EXISTS fluency_score NUMERIC(4,1)
   `);
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS session_logs (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      session_id VARCHAR(255),
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_session_logs_user_created
+    ON session_logs (user_id, created_at)
+  `);
+
   logger.info("DB tables ready");
 }
 
@@ -88,6 +102,14 @@ export async function getMostRecentSessionId(userId: number): Promise<number | n
     [userId]
   );
   return result.rows[0]?.id ?? null;
+}
+
+export async function logSession(userId: number, sessionId: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO session_logs (user_id, session_id) VALUES ($1, $2)`,
+    [userId, sessionId]
+  );
+  logger.info({ userId, sessionId }, "Session logged");
 }
 
 export async function logGrammarError(

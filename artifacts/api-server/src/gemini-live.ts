@@ -3,7 +3,7 @@ import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
 import jwt from "jsonwebtoken";
 import { logger } from "./lib/logger";
-import { logGrammarError, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore } from "./db";
+import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore } from "./db";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
@@ -587,6 +587,14 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       }
       if (geminiWs && geminiWs.readyState === NodeWS.OPEN) {
         geminiWs.close();
+      }
+      // Always record this session so weekly activity dots are accurate
+      if (userId) {
+        try {
+          await logSession(userId, sessionId);
+        } catch (err) {
+          logger.warn({ err }, "Failed to log session");
+        }
       }
       // Auto-summarise: if facts were saved this session, record a human-readable summary
       if (userId && sessionMemoriesSaved.length > 0) {
