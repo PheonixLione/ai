@@ -419,6 +419,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
           // log a warning and flush all pending raw audio (including the current chunk)
           // so that a VAD failure never silences the user.
           logger.warn({ err, bytes: raw.length, pending: vadChunkState.vadPendingRaw.length }, "VAD inference error — flushing pending queue as fallback");
+          // Notify the browser so it can surface a non-blocking "mic issue" warning.
+          if (clientWs.readyState === clientWs.OPEN) {
+            clientWs.send(JSON.stringify({ type: "vad_error" }));
+          }
           if (geminiSession && !turnInterrupted && inActivityWindow) {
             for (const pendingChunk of vadChunkState.vadPendingRaw) {
               geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });

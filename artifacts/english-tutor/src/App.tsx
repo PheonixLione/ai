@@ -284,6 +284,8 @@ export default function App() {
   const [longestStreak, setLongestStreak] = useState(0);
   const [weekActivity, setWeekActivity] = useState<boolean[]>(Array(7).fill(false));
   const [milestoneStreak, setMilestoneStreak] = useState<number | null>(null);
+  const [vadWarning, setVadWarning] = useState(false);
+  const vadWarningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shownMilestonesRef = useRef<Set<number>>(new Set());
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -479,6 +481,8 @@ export default function App() {
     setCorrections([]);
     setCorrectionPrompt(null);
     setShowMobileFeedback(false);
+    setVadWarning(false);
+    if (vadWarningTimerRef.current) { clearTimeout(vadWarningTimerRef.current); vadWarningTimerRef.current = null; }
     if (showError) {
       setSessionState("error");
       setStatusText(showError.message);
@@ -607,6 +611,10 @@ export default function App() {
         stopSession();
         setAssessmentResult({ level, message });
         setOnboardingStep("result");
+      } else if (type === "vad_error") {
+        setVadWarning(true);
+        if (vadWarningTimerRef.current) clearTimeout(vadWarningTimerRef.current);
+        vadWarningTimerRef.current = setTimeout(() => setVadWarning(false), 8000);
       } else if (type === "error") {
         stopSession({ message: `Error: ${msg.message as string}` });
       }
@@ -1029,6 +1037,25 @@ export default function App() {
     const assessmentActive = sessionState !== "idle" && sessionState !== "error";
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
+        {vadWarning && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-fade-slide-in">
+            <div className="flex items-center gap-3 px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-600/90 to-yellow-600/90 border border-amber-400/50 shadow-2xl shadow-amber-900/40 backdrop-blur-sm max-w-sm">
+              <span className="text-xl leading-none">🎙️</span>
+              <p className="text-white font-semibold text-sm leading-snug flex-1">
+                Microphone issue detected — your audio is still being sent. Try speaking again or check your mic if problems continue.
+              </p>
+              <button
+                onClick={() => setVadWarning(false)}
+                className="text-white/70 hover:text-white transition-colors shrink-0"
+                aria-label="Dismiss microphone warning"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        )}
         <div className="absolute inset-0 pointer-events-none">
           <div className="absolute top-1/4 left-1/3 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
           <div className="absolute bottom-1/4 right-1/3 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
@@ -1256,6 +1283,25 @@ export default function App() {
     <div className="min-h-screen flex flex-col md:flex-row bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-x-hidden overflow-y-auto">
       {milestoneStreak !== null && (
         <MilestoneToast streak={milestoneStreak} onDismiss={() => setMilestoneStreak(null)} />
+      )}
+      {vadWarning && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-fade-slide-in">
+          <div className="flex items-center gap-3 px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-600/90 to-yellow-600/90 border border-amber-400/50 shadow-2xl shadow-amber-900/40 backdrop-blur-sm max-w-sm">
+            <span className="text-xl leading-none">🎙️</span>
+            <p className="text-white font-semibold text-sm leading-snug flex-1">
+              Microphone issue detected — your audio is still being sent. Try speaking again or check your mic if problems continue.
+            </p>
+            <button
+              onClick={() => setVadWarning(false)}
+              className="text-white/70 hover:text-white transition-colors shrink-0"
+              aria-label="Dismiss microphone warning"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
       )}
 
       <div className="absolute inset-0 pointer-events-none">
