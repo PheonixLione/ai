@@ -761,6 +761,8 @@ export default function App() {
       const SPEECH_THRESHOLD = 0.008;
       const SILENCE_FRAMES_TO_END = 18; // ~900ms of silence before activityEnd (~50ms/frame)
       const MIN_SPEECH_FRAMES = 6;      // user must speak ≥ ~300ms before activityEnd can fire
+      let prevBargeInActive = false;
+      let suppressedFrameCount = 0;
 
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
@@ -817,6 +819,19 @@ export default function App() {
               wsRef.current.send(JSON.stringify({ type: "activityEnd" }));
             }
           }
+        }
+
+        if (import.meta.env.DEV) {
+          const bargeInNow = isBargeInActiveRef.current;
+          if (bargeInNow && !prevBargeInActive) {
+            suppressedFrameCount = 0;
+            console.log("[barge-in] audio suppression started");
+          } else if (!bargeInNow && prevBargeInActive && suppressedFrameCount > 0) {
+            console.log(`[barge-in] audio suppression ended — ${suppressedFrameCount} frame(s) dropped`);
+            suppressedFrameCount = 0;
+          }
+          if (bargeInNow) suppressedFrameCount++;
+          prevBargeInActive = bargeInNow;
         }
 
         if (!isBargeInActiveRef.current) {
