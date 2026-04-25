@@ -70,6 +70,17 @@ export async function initDb(): Promise<void> {
   `);
 
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS vocabulary_bank (
+      id SERIAL PRIMARY KEY,
+      word VARCHAR(100) UNIQUE NOT NULL,
+      definition TEXT NOT NULL,
+      example_sentence TEXT NOT NULL,
+      category VARCHAR(50) NOT NULL,
+      difficulty VARCHAR(20) NOT NULL
+    )
+  `);
+
+  await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_session_logs_user_created
     ON session_logs (user_id, created_at)
   `);
@@ -82,6 +93,71 @@ export async function initDb(): Promise<void> {
   await pool.query(`
     ALTER TABLE users
     ADD COLUMN IF NOT EXISTS timezone VARCHAR(50) DEFAULT 'UTC'
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_vocabulary (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL,
+      word VARCHAR(100) NOT NULL,
+      taught_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (user_id, word)
+    )
+  `);
+
+  await pool.query(`
+    INSERT INTO vocabulary_bank (word, definition, example_sentence, category, difficulty) VALUES
+      ('articulate', 'Able to express thoughts clearly and effectively', 'She gave an articulate presentation that impressed the entire board.', 'professional', 'intermediate'),
+      ('leverage', 'To use something to maximum advantage', 'We can leverage our existing network to find new clients.', 'professional', 'intermediate'),
+      ('concise', 'Giving a lot of information clearly in a few words', 'Please keep your answer concise and to the point.', 'professional', 'beginner'),
+      ('proactive', 'Acting in anticipation of future problems or needs', 'A proactive employee does not wait to be told what to do.', 'interview', 'intermediate'),
+      ('collaborate', 'To work jointly with others on a project', 'Our team collaborates closely to meet every deadline.', 'professional', 'beginner'),
+      ('initiative', 'The ability to assess and act independently', 'She showed great initiative by solving the problem before anyone noticed.', 'interview', 'intermediate'),
+      ('versatile', 'Able to adapt to many different functions or activities', 'He is a versatile worker who can handle many different tasks.', 'interview', 'intermediate'),
+      ('resilient', 'Able to recover quickly from difficulties', 'You need to be resilient when facing setbacks at work.', 'interview', 'intermediate'),
+      ('eloquent', 'Fluent and persuasive in speaking or writing', 'The lawyer made an eloquent argument that convinced the jury.', 'professional', 'advanced'),
+      ('ambiguous', 'Open to more than one interpretation', 'The instructions were ambiguous, so the team was confused.', 'professional', 'intermediate'),
+      ('deduce', 'To reach a conclusion by reasoning', 'From the clues, she was able to deduce what had happened.', 'casual', 'intermediate'),
+      ('grasp', 'To understand something fully', 'It took me a while to grasp the concept of interest rates.', 'casual', 'beginner'),
+      ('elaborate', 'To add more detail or explanation', 'Could you elaborate on what you mean by that?', 'professional', 'intermediate'),
+      ('mentor', 'An experienced person who advises a less experienced one', 'My mentor helped me navigate my first year in the company.', 'interview', 'beginner'),
+      ('accomplish', 'To achieve or complete successfully', 'What is the most important thing you have accomplished this year?', 'interview', 'beginner'),
+      ('negotiate', 'To discuss and reach an agreement', 'I had to negotiate my salary before accepting the job offer.', 'professional', 'intermediate'),
+      ('prioritise', 'To arrange things in order of importance', 'Learning to prioritise your tasks will make you more productive.', 'professional', 'beginner'),
+      ('streamline', 'To make a process simpler and more efficient', 'We streamlined our workflow and cut the time in half.', 'professional', 'intermediate'),
+      ('delegate', 'To give responsibility or tasks to someone else', 'Good managers know when to delegate work to their team.', 'professional', 'intermediate'),
+      ('benchmark', 'A standard or point of reference for comparison', 'We use last year''s results as a benchmark for success.', 'professional', 'advanced'),
+      ('transparent', 'Open and honest, not hiding anything', 'The company was transparent about its financial challenges.', 'professional', 'intermediate'),
+      ('empathy', 'The ability to understand and share feelings of others', 'Empathy is an essential skill for anyone working in customer service.', 'casual', 'beginner'),
+      ('perseverance', 'Continued effort despite difficulty or delay', 'Her perseverance finally paid off when she got the promotion.', 'interview', 'intermediate'),
+      ('assertive', 'Confident in stating one''s needs or opinions', 'It is important to be assertive when sharing your ideas in meetings.', 'professional', 'intermediate'),
+      ('coherent', 'Logical and consistent; easy to understand', 'Please make sure your report is coherent before submitting it.', 'professional', 'advanced'),
+      ('candid', 'Truthful and straightforward; frank', 'I appreciate your candid feedback — it really helps me improve.', 'casual', 'intermediate'),
+      ('tenacious', 'Holding firmly to a goal despite obstacles', 'You have to be tenacious if you want to succeed in a competitive field.', 'interview', 'advanced'),
+      ('diligent', 'Careful and persistent in work or effort', 'He was diligent in reviewing every detail of the contract.', 'professional', 'intermediate'),
+      ('tactful', 'Having the ability to say difficult things without causing offence', 'She was tactful when telling him his presentation needed improvement.', 'professional', 'intermediate'),
+      ('fluent', 'Able to express oneself easily and accurately', 'She is fluent in three languages and learning a fourth.', 'casual', 'beginner'),
+      ('rapport', 'A close and harmonious relationship', 'Building rapport with clients is key to long-term business success.', 'professional', 'advanced'),
+      ('subtle', 'Not obvious; requiring careful attention to notice', 'There was a subtle difference in tone between the two emails.', 'casual', 'intermediate'),
+      ('enthusiastic', 'Showing intense and eager enjoyment or interest', 'Try to sound enthusiastic when you introduce yourself in an interview.', 'interview', 'beginner'),
+      ('constructive', 'Serving a useful purpose; intended to improve', 'His constructive criticism helped me write a much better essay.', 'professional', 'intermediate'),
+      ('straightforward', 'Easy to do or understand; uncomplicated', 'The instructions were straightforward and easy to follow.', 'casual', 'beginner'),
+      ('compelling', 'Evoking interest, attention, or admiration', 'She made a compelling case for why the project should be approved.', 'professional', 'advanced'),
+      ('concur', 'To agree with someone', 'I concur with your assessment — the timeline seems too tight.', 'professional', 'advanced'),
+      ('acquaint', 'To make someone familiar with something', 'Let me acquaint you with the key features of our product.', 'professional', 'intermediate'),
+      ('sincere', 'Free from pretence; genuinely felt', 'A sincere apology goes much further than a hollow one.', 'casual', 'beginner'),
+      ('navigate', 'To find a way through a complex situation', 'It can be hard to navigate office politics as a new employee.', 'professional', 'intermediate'),
+      ('insightful', 'Having or showing a clear understanding of something', 'That was a very insightful question — let me think about it.', 'interview', 'intermediate'),
+      ('clarify', 'To make a statement less confusing', 'Could you clarify what you mean by "as soon as possible"?', 'casual', 'beginner'),
+      ('adapt', 'To adjust to new conditions', 'The ability to adapt quickly is highly valued in any industry.', 'interview', 'beginner'),
+      ('meticulous', 'Showing great attention to detail', 'She was meticulous in proofreading every word of the report.', 'professional', 'advanced'),
+      ('optimistic', 'Hopeful and confident about the future', 'Stay optimistic — every rejection brings you closer to the right job.', 'casual', 'beginner'),
+      ('relevant', 'Closely connected or appropriate to the matter', 'Always make sure your examples are relevant to the question asked.', 'interview', 'beginner'),
+      ('consistent', 'Acting the same way over time; reliable', 'Consistent practice is the fastest way to improve your English.', 'casual', 'beginner'),
+      ('innovative', 'Introducing or using new ideas or methods', 'The team came up with an innovative solution to the delivery problem.', 'professional', 'intermediate'),
+      ('acknowledge', 'To accept or admit the existence of something', 'It is important to acknowledge feedback, even if you disagree with it.', 'professional', 'beginner'),
+      ('persevere', 'To continue despite difficulty', 'If you persevere with your English practice, fluency will come naturally.', 'casual', 'beginner')
+    ON CONFLICT (word) DO NOTHING
   `);
 
   logger.info("DB tables ready");
@@ -173,6 +249,61 @@ export async function logSession(userId: number, sessionId: string): Promise<voi
     [userId, sessionId]
   );
   logger.info({ userId, sessionId }, "Session logged");
+}
+
+export async function getSessionVocabWord(userId: number): Promise<{
+  word: string;
+  definition: string;
+  example_sentence: string;
+  category: string;
+  difficulty: string;
+} | null> {
+  const result = await pool.query<{
+    word: string;
+    definition: string;
+    example_sentence: string;
+    category: string;
+    difficulty: string;
+  }>(
+    `SELECT vb.word, vb.definition, vb.example_sentence, vb.category, vb.difficulty
+     FROM vocabulary_bank vb
+     LEFT JOIN user_vocabulary uv ON uv.word = vb.word AND uv.user_id = $1
+     WHERE uv.word IS NULL
+     ORDER BY RANDOM()
+     LIMIT 1`,
+    [userId]
+  );
+
+  if (result.rows.length > 0) {
+    return result.rows[0];
+  }
+
+  const fallback = await pool.query<{
+    word: string;
+    definition: string;
+    example_sentence: string;
+    category: string;
+    difficulty: string;
+  }>(
+    `SELECT vb.word, vb.definition, vb.example_sentence, vb.category, vb.difficulty
+     FROM vocabulary_bank vb
+     INNER JOIN user_vocabulary uv ON uv.word = vb.word AND uv.user_id = $1
+     ORDER BY uv.taught_at ASC
+     LIMIT 1`,
+    [userId]
+  );
+
+  return fallback.rows[0] ?? null;
+}
+
+export async function markVocabularyTaught(userId: number, word: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO user_vocabulary (user_id, word, taught_at)
+     VALUES ($1, $2, NOW())
+     ON CONFLICT (user_id, word) DO UPDATE SET taught_at = NOW()`,
+    [userId, word.toLowerCase().trim()]
+  );
+  logger.info({ userId, word }, "Vocabulary word marked as taught");
 }
 
 export async function logGrammarError(

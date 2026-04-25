@@ -3,7 +3,7 @@ import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
 import jwt from "jsonwebtoken";
 import { logger } from "./lib/logger";
-import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel } from "./db";
+import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
@@ -132,7 +132,8 @@ function buildSystemInstruction(
   scenario: string | null,
   memories: Array<{ key: string; value: string }> = [],
   summaries: string[] = [],
-  fluencyScore: number | null = null
+  fluencyScore: number | null = null,
+  vocabWord: { word: string; definition: string; example_sentence: string; category: string; difficulty: string } | null = null
 ): string {
   if (scenario === "onboarding") {
     return ONBOARDING_SYSTEM_PROMPT;
@@ -155,7 +156,22 @@ function buildSystemInstruction(
 
   const fluencyBlock = buildFluencyBlock(fluencyScore);
 
-  return `${COACH_ARIA_CORE}\n\n${scenarioBlock}${memoryBlock}${fluencyBlock}`;
+  let vocabBlock = "";
+  if (vocabWord) {
+    vocabBlock = `
+
+VOCABULARY WORD FOR THIS SESSION:
+This session, naturally introduce the word "${vocabWord.word}" (${vocabWord.difficulty} level, ${vocabWord.category} category).
+- Definition: ${vocabWord.definition}
+- Example: "${vocabWord.example_sentence}"
+Instructions:
+1. At a natural moment during the conversation, use "${vocabWord.word}" in a sentence — let it arise organically, not as an announcement.
+2. Shortly after, in your warm coaching voice, draw attention to it: explain what it means and give the user a tip on how to use it themselves.
+3. Encourage the user to try using it in a sentence.
+4. Once you have taught the word, call the mark_vocabulary_taught tool with word="${vocabWord.word}" so it is recorded.`;
+  }
+
+  return `${COACH_ARIA_CORE}\n\n${scenarioBlock}${memoryBlock}${fluencyBlock}${vocabBlock}`;
 }
 
 // Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
@@ -219,18 +235,24 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     // Facts saved via save_user_memory this session — used for auto-summary on disconnect
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
 
-    // Load stored memories, recent summaries, and fluency score for this user before session setup
+    // Load stored memories, recent summaries, fluency score, and session vocabulary word before session setup
     let userMemories: Array<{ key: string; value: string }> = [];
     let recentSummaries: string[] = [];
     let userFluencyScore: number | null = null;
+    let sessionVocabWord: { word: string; definition: string; example_sentence: string; category: string; difficulty: string } | null = null;
     if (userId) {
       try {
-        [userMemories, recentSummaries, userFluencyScore] = await Promise.all([
+        const [memories, summaries, fluencyScore, vocabWord] = await Promise.all([
           getUserMemories(userId),
           getRecentSummaries(userId, 3),
           getLatestFluencyScore(userId),
+          getSessionVocabWord(userId),
         ]);
-        logger.info({ userId, memories: userMemories.length, summaries: recentSummaries.length, userFluencyScore }, "User context loaded");
+        userMemories = memories;
+        recentSummaries = summaries;
+        userFluencyScore = fluencyScore;
+        sessionVocabWord = vocabWord;
+        logger.info({ userId, memories: userMemories.length, summaries: recentSummaries.length, userFluencyScore, vocabWord: vocabWord?.word ?? "none" }, "User context loaded");
       } catch (err) {
         logger.warn({ err }, "Failed to load user memories — starting fresh");
       }
@@ -290,7 +312,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             model: "models/gemini-3.1-flash-live-preview",
             ...(resumptionToken ? { sessionResumption: { handle: resumptionToken } } : {}),
             systemInstruction: {
-              parts: [{ text: buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore) }],
+              parts: [{ text: buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore, sessionVocabWord) }],
             },
             generationConfig: {
               responseModalities: ["AUDIO"],
@@ -365,6 +387,22 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                             },
                           },
                           required: ["key", "value"],
+                        },
+                      },
+                      {
+                        name: "mark_vocabulary_taught",
+                        description:
+                          "Record that you have successfully taught a vocabulary word to the user this session. " +
+                          "Call this after you have introduced the word, explained its meaning, and encouraged the user to use it.",
+                        parameters: {
+                          type: "OBJECT",
+                          properties: {
+                            word: {
+                              type: "STRING",
+                              description: "The vocabulary word that was taught, e.g. 'articulate'.",
+                            },
+                          },
+                          required: ["word"],
                         },
                       },
                     ],
@@ -565,6 +603,29 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                   });
                 } catch (err) {
                   logger.error({ err }, "Failed to save initial level from assessment");
+                  functionResponses.push({
+                    id: callId,
+                    response: { output: "error", message: String(err) },
+                  });
+                }
+              }
+
+              if (name === "mark_vocabulary_taught" && args && userId) {
+                try {
+                  const word = args.word ?? "";
+                  await markVocabularyTaught(userId, word);
+                  if (clientWs.readyState === NodeWS.OPEN) {
+                    clientWs.send(JSON.stringify({
+                      type: "vocabulary_taught",
+                      word,
+                    }));
+                  }
+                  functionResponses.push({
+                    id: callId,
+                    response: { output: "success" },
+                  });
+                } catch (err) {
+                  logger.error({ err }, "Failed to mark vocabulary as taught");
                   functionResponses.push({
                     id: callId,
                     response: { output: "error", message: String(err) },

@@ -55,7 +55,7 @@ router.get("/dashboard", async (req, res) => {
   const tz = sanitizeTimezone(req.query["tz"]);
 
   try {
-    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, activityHistoryResult, latestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
+    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, wordsLearnedResult, streakResult, weekActivityResult, activityHistoryResult, latestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
       pool.query<{ id: number; summary: string; created_at: string }>(
         `SELECT id, summary, created_at FROM session_summaries
          WHERE user_id = $1 ORDER BY created_at DESC`,
@@ -74,6 +74,10 @@ router.get("/dashboard", async (req, res) => {
       ),
       pool.query<{ total_corrections: string }>(
         `SELECT COUNT(*) AS total_corrections FROM grammar_logs WHERE user_id = $1`,
+        [userId]
+      ),
+      pool.query<{ words_learned: string }>(
+        `SELECT COUNT(DISTINCT word) AS words_learned FROM user_vocabulary WHERE user_id = $1`,
         [userId]
       ),
       pool.query<{ current_streak: number; longest_streak: number }>(
@@ -118,6 +122,7 @@ router.get("/dashboard", async (req, res) => {
 
     const totalSessions = parseInt(sessionLogsCountResult.rows[0]?.total_sessions ?? "0", 10);
     const recentSummary = sessions[0]?.summary ?? null;
+    const wordsLearned = parseInt(wordsLearnedResult.rows[0]?.words_learned ?? "0", 10);
     const currentStreak = streakResult.rows[0]?.current_streak ?? 0;
     const longestStreak = streakResult.rows[0]?.longest_streak ?? 0;
 
@@ -141,11 +146,12 @@ router.get("/dashboard", async (req, res) => {
       return practicedDates.has(dateStr);
     });
 
-    logger.info({ userId, tz, totalSessions, totalCorrections, currentStreak, latestFluencyScore }, "Dashboard data fetched");
+    logger.info({ userId, tz, totalSessions, totalCorrections, wordsLearned, currentStreak, latestFluencyScore, fluencyHistory }, "Dashboard data fetched");
 
     res.json({
       totalSessions,
       totalCorrections,
+      wordsLearned,
       sessions,
       topMistakes,
       recentErrors,
