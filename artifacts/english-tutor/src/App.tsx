@@ -1194,7 +1194,7 @@ export default function App() {
     );
   }
 
-  const isActive = sessionState !== "idle" && sessionState !== "error";
+  const isActive = sessionState !== "idle";
   const pulseScale = isActive ? (sessionState === "ai-speaking" ? 1.15 : 1 + micVolume * 0.35) : 1;
 
   const feedbackPanel = (
@@ -1345,7 +1345,7 @@ export default function App() {
 
         <div className="space-y-2 max-w-full px-2">
           <p className="text-indigo-200 text-xs md:text-sm min-h-[1.5rem] transition-all duration-300 break-words">{statusText}</p>
-          {isActive && (
+          {isActive && sessionState !== "error" && (
             <div className="flex gap-1 items-center justify-center h-6">
               {Array.from({ length: 20 }).map((_, i) => (
                 <div key={i} className="w-0.5 rounded-full bg-indigo-400"
@@ -1354,7 +1354,7 @@ export default function App() {
               ))}
             </div>
           )}
-          {isActive && (
+          {isActive && sessionState !== "error" && (
             <div className="mx-auto max-w-xs rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-left font-mono text-xs leading-relaxed space-y-0.5">
               <p className="text-white/50 mb-1 uppercase tracking-widest text-[10px]">Mic Debug</p>
               <p>
@@ -1461,7 +1461,7 @@ export default function App() {
 
             {selectedScenario && (
               <button
-                onClick={startSession}
+                onClick={() => startSession()}
                 className="w-full py-4 md:py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900 animate-fade-slide-in min-h-[48px]"
               >
                 Start Training
