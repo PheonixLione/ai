@@ -247,7 +247,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         ]);
         userMemories = memories;
         recentSummaries = summaries;
-        userFluencyScore = fluencyScore;
+        userFluencyScore = fluencyScore?.fluencyScore ?? null;
         sessionVocabWord = vocabWord;
         logger.info({ userId, memories: userMemories.length, summaries: recentSummaries.length, userFluencyScore, vocabWord: vocabWord?.word ?? "none" }, "User context loaded");
       } catch (err) {
