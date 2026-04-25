@@ -397,11 +397,18 @@ export default function App() {
   }, []);
 
   const enqueueAiAudio = useCallback(
-    (base64Data: string, mimeType?: string) => {
+    async (base64Data: string, mimeType?: string) => {
       if (!audioCtxRef.current || !masterGainRef.current) return;
 
-      // Resume in case Chrome auto-suspended the AudioContext while idle
-      audioCtxRef.current.resume();
+      // FIX 1: Await resume so audio is never scheduled while the context is suspended
+      if (audioCtxRef.current.state === "suspended") {
+        try {
+          await audioCtxRef.current.resume();
+        } catch {
+          return;
+        }
+      }
+      if (audioCtxRef.current.state !== "running") return;
 
       const float32Data = decodeGeminiAudio(base64Data);
 
@@ -415,11 +422,22 @@ export default function App() {
       // Schedule gain at currentTime so it always overrides any prior stopAiAudio event
       masterGainRef.current.gain.setValueAtTime(1, audioCtxRef.current.currentTime);
 
-      // Only reset the playhead when we have genuinely fallen behind currentTime —
-      // never bump mid-stream chunks forward (that creates per-chunk gaps)
       const currentTime = audioCtxRef.current.currentTime;
-      if (nextPlayTimeRef.current < currentTime) {
-        nextPlayTimeRef.current = currentTime + 0.25; // 250ms buffer to absorb first-chunk jitter burst
+      const MAX_DRIFT = 0.5;      // 500ms — hard-reset threshold
+      const BUFFER_AHEAD = 0.08;  // 80ms  — re-buffer lookahead
+      const FIRST_CHUNK_BUFFER = 0.05; // 50ms — first-chunk lookahead (FIX 3)
+
+      const isFirstChunk = nextPlayTimeRef.current === 0;
+
+      if (isFirstChunk) {
+        // FIX 3: Start almost immediately on the first chunk of a new turn
+        nextPlayTimeRef.current = currentTime + FIRST_CHUNK_BUFFER;
+      } else if (nextPlayTimeRef.current < currentTime - MAX_DRIFT) {
+        // FIX 2 (large gap): Re-buffer with 80ms lookahead
+        nextPlayTimeRef.current = currentTime + BUFFER_AHEAD;
+      } else if (nextPlayTimeRef.current < currentTime) {
+        // FIX 2 (small gap): Catch up with minimal 10ms padding
+        nextPlayTimeRef.current = currentTime + 0.01;
       }
 
       const source = audioCtxRef.current.createBufferSource();
