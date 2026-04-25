@@ -300,7 +300,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
     // keeping Gemini's audio clean. geminiPendingRaw mirrors vadPendingRaw 1-to-1 but
     // holds the originals; it is cleared on discard / flush / activityEnd just like
     // vadChunkState.vadPendingRaw.
-    const VAD_AMPLIFY_GAIN = 15;
+    const VAD_AMPLIFY_GAIN = 8;
     let geminiPendingRaw: Buffer[] = [];
 
     /** Return a new Buffer with every Int16 LE sample multiplied by `gain` and clamped. */
