@@ -1,0 +1,80 @@
+Fix all three audio glitch causes in order of priority.
+
+URGENT FIX FIRST — App is completely broken:
+There is a ReferenceError: micSensitivity is not defined 
+in App.tsx line 893. This was left over from removing the 
+mic sensitivity slider. Find every reference to micSensitivity 
+in App.tsx and remove them entirely. The app must render 
+without crashing before anything else can be tested.
+
+FIX 1 — Non-awaited AudioContext resume (main glitch cause):
+In enqueueAiAudio, find this line:
+   audioCtxRef.current.resume(); // fire-and-forget
+
+Replace the entire enqueueAiAudio function opening with:
+
+   if (!audioCtxRef.current) return;
+   if (audioCtxRef.current.state === "suspended") {
+     await audioCtxRef.current.resume();
+   }
+   if (audioCtxRef.current.state !== "running") return;
+
+This ensures AudioContext is fully running BEFORE any 
+chunk is scheduled. Make enqueueAiAudio async if it 
+isn't already.
+
+FIX 2 — 250ms re-buffer gap mid-sentence:
+The current reset condition fires whenever 
+nextPlayTimeRef < currentTime, which happens on ANY 
+network delay or GC pause mid-stream. This inserts 
+a 250ms silence mid-sentence.
+
+Replace the reset condition with a smarter one:
+
+   const currentTime = audioCtxRef.current.currentTime;
+   const BUFFER_AHEAD = 0.08; // 80ms — just enough to 
+                               // prevent underrun without 
+                               // noticeable delay
+   const MAX_DRIFT = 0.5;     // only reset if we've fallen 
+                               // more than 500ms behind
+
+   if (nextPlayTimeRef.current < currentTime - MAX_DRIFT) {
+     // severely behind — hard reset
+     nextPlayTimeRef.current = currentTime + BUFFER_AHEAD;
+   } else if (nextPlayTimeRef.current < currentTime) {
+     // slightly behind — catch up gently, no gap
+     nextPlayTimeRef.current = currentTime + 0.01;
+   }
+   // if ahead — do nothing, chain normally
+
+This means:
+- Small delays (GC, React render) → 10ms catch-up, 
+  no audible gap
+- Large delays (network hiccup) → 80ms re-buffer 
+  instead of 250ms
+- Normal flow → perfect gapless chaining as before
+
+FIX 3 — First chunk 250ms delay:
+Currently the very first chunk always waits 250ms 
+before playing. That's why Aria sounds like she 
+hesitates before speaking.
+
+Change the initial buffer for the FIRST chunk only:
+
+   // detect first chunk of a new turn
+   const isFirstChunk = nextPlayTimeRef.current === 0;
+   const FIRST_CHUNK_BUFFER = 0.05; // 50ms — just enough 
+                                     // to warm up engine
+   const SUBSEQUENT_BUFFER = 0.08;  // 80ms for re-buffer
+
+   if (nextPlayTimeRef.current < currentTime) {
+     const buffer = isFirstChunk ? 
+       FIRST_CHUNK_BUFFER : SUBSEQUENT_BUFFER;
+     nextPlayTimeRef.current = currentTime + buffer;
+   }
+
+This makes Aria start speaking almost immediately 
+instead of hesitating for 250ms.
+
+Do not change anything else — no server code, no 
+session config, no barge-in logic.
