@@ -24,15 +24,9 @@ const DEFAULT_VAD_THRESHOLD = (() => {
 
 // Module-level ONNX inference session — null until the model loads successfully.
 // If loading fails, VAD is disabled and all audio is forwarded (safe fallback).
+// This is set during attachGeminiLiveRelay() BEFORE the WebSocket server starts,
+// so every connection is guaranteed to see a resolved vadSession (null or loaded).
 let vadSession: ort.InferenceSession | null = null;
-
-// Load the Silero VAD model asynchronously at startup.
-// Errors here must not crash the server — VAD is a nice-to-have filter.
-// The download, I/O validation, and self-test logic live in vad-bootstrap.ts
-// so they can be tested in isolation without pulling in the full server.
-(async () => {
-  vadSession = await loadAndVerifyVadSession(VAD_MODEL_PATH);
-})();
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? "" });
 
@@ -213,7 +207,20 @@ function logSend(label: string, payload: unknown): void {
   logOutgoing(label, json);
 }
 
-export function attachGeminiLiveRelay(httpServer: Server): void {
+export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
+  // BUG 1 FIX: Await VAD loading BEFORE the WebSocket server starts accepting
+  // connections. Previously this was a fire-and-forget IIFE, which meant any
+  // client that connected before the ONNX model finished loading would see
+  // vadSession = null and fall into the no-VAD path, sending raw audio to Gemini
+  // without an explicit activityStart (since automaticActivityDetection is
+  // disabled), causing a 1007 protocol error.
+  vadSession = await loadAndVerifyVadSession(VAD_MODEL_PATH);
+  if (vadSession) {
+    logger.info("VAD ready — WebSocket server starting");
+  } else {
+    logger.warn("VAD failed — starting without VAD, manual activity signals only");
+  }
+
   const wss = new WebSocketServer({ server: httpServer, path: "/api/ws/gemini-live" });
 
   wss.on("connection", async (clientWs: NodeWS, req: IncomingMessage) => {
@@ -433,10 +440,24 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         }
       }
 
+      // BUG 2 FIX: No-VAD path — ensure Gemini always receives activityStart before
+      // the first audio chunk.  With automaticActivityDetection disabled, Gemini
+      // REQUIRES an explicit activityStart; sending audio without one causes a 1007
+      // protocol error.  Normally the client sends activityStart through the JSON
+      // message handler (which sets activitySignalSent = true and forwards it).
+      // This guard is a safety net for the edge case where audio arrives before the
+      // client message has been processed (or VAD was disabled mid-session).
+      if (!activitySignalSent) {
+        activitySignalSent = true;
+        trailPush("no-vad-auto-activityStart");
+        logger.info({ ts: Date.now(), inActivityWindow }, "no-VAD: auto-sending activityStart before first audio chunk");
+        geminiSession.sendRealtimeInput({ activityStart: {} });
+      }
+
       const ts = Date.now();
       const bytes = raw.length;
       const base64Audio = raw.toString("base64");
-      logger.debug({ ts, bytes, inActivityWindow, turnInterrupted, sessionReady }, "audio-chunk → Gemini");
+      logger.debug({ ts, bytes, inActivityWindow, turnInterrupted, sessionReady }, "audio-chunk → Gemini (no-VAD)");
       geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio } });
     }
 
