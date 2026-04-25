@@ -640,13 +640,15 @@ export default function App() {
         const totalWords = wordArr.reduce((a, b) => a + b, 0);
         const totalLongWords = signals.longWordCounts.reduce((a, b) => a + b, 0);
         const vocabRatio = totalWords > 0 ? totalLongWords / totalWords : 0;
+        // turnCount = number of speech segments with transcription (engagement signal)
+        const turnCount = wordArr.length;
         if (wordArr.length > 0 || pauseArr.length > 0) {
           const savedToken = localStorage.getItem("auth_token");
           if (savedToken) {
             fetch(`${getApiBase()}/api/sessions/fluency`, {
               method: "POST",
               headers: { "Content-Type": "application/json", Authorization: `Bearer ${savedToken}` },
-              body: JSON.stringify({ pauseMs: avgPauseMs, avgWords, vocabRatio }),
+              body: JSON.stringify({ pauseMs: avgPauseMs, avgWords, vocabRatio, turnCount }),
             }).catch(() => {});
           }
         }

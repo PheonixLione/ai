@@ -112,6 +112,48 @@ export async function getFluencyHistory(userId: number): Promise<Array<{ date: s
   return result.rows.map((r) => ({ date: r.date, score: parseFloat(r.score) }));
 }
 
+export async function getFluencyScoreDistribution(): Promise<{
+  total: number;
+  avg_score: number | null;
+  min_score: number | null;
+  max_score: number | null;
+  p25: number | null;
+  p50: number | null;
+  p75: number | null;
+}> {
+  const result = await pool.query<{
+    total: string;
+    avg_score: string | null;
+    min_score: string | null;
+    max_score: string | null;
+    p25: string | null;
+    p50: string | null;
+    p75: string | null;
+  }>(`
+    SELECT
+      COUNT(*)                                                          AS total,
+      ROUND(AVG(fluency_score)::numeric, 2)                            AS avg_score,
+      MIN(fluency_score)                                                AS min_score,
+      MAX(fluency_score)                                                AS max_score,
+      PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY fluency_score)      AS p25,
+      PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY fluency_score)      AS p50,
+      PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY fluency_score)      AS p75
+    FROM session_summaries
+    WHERE fluency_score IS NOT NULL
+  `);
+  const row = result.rows[0];
+  const parse = (v: string | null) => (v == null ? null : parseFloat(v));
+  return {
+    total: parseInt(row.total, 10),
+    avg_score: parse(row.avg_score),
+    min_score: parse(row.min_score),
+    max_score: parse(row.max_score),
+    p25: parse(row.p25),
+    p50: parse(row.p50),
+    p75: parse(row.p75),
+  };
+}
+
 export async function getMostRecentSessionId(userId: number): Promise<number | null> {
   const result = await pool.query<{ id: number }>(
     `SELECT id FROM session_summaries WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1`,

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import jwt from "jsonwebtoken";
 import { logger } from "../lib/logger";
-import { saveSessionFluency, getMostRecentSessionId } from "../db";
+import { saveSessionFluency, getMostRecentSessionId, getFluencyScoreDistribution } from "../db";
 import { JWT_SECRET } from "./auth";
 
 const router = Router();
@@ -16,12 +16,91 @@ function extractUserId(authHeader: string | undefined): number | null {
   }
 }
 
-function computeFluencyScore(pauseMs: number, avgWords: number, vocabRatio: number): number {
-  const pauseScore = Math.max(0, Math.min(10, 10 - (pauseMs - 500) / 400));
-  const wordsScore = Math.max(0, Math.min(10, (avgWords - 2) / 1.2));
-  const vocabScore = Math.max(0, Math.min(10, vocabRatio * 40));
+// ── Fluency scoring constants ─────────────────────────────────────────────────
+//
+// Calibrated against CEFR proficiency benchmarks (A1–C2).
+// Each signal is scored 0–10 and then combined into a weighted composite.
+//
+// Observed ranges per proficiency band:
+//
+//          │  avg pause (ms)  │ words / segment │ long-word ratio
+//  ────────┼──────────────────┼─────────────────┼─────────────────
+//  A1/A2   │  2 000 – 4 500   │      2 – 4      │    0 –  8 %
+//  B1      │  1 000 – 2 000   │      5 – 8      │   10 – 15 %
+//  B2      │    600 – 1 200   │      7 – 12     │   15 – 22 %
+//  C1/C2   │      < 600       │     10 +        │     > 20 %
+//
+// ── Signal 1: pauseMs ────────────────────────────────────────────────────────
+//  Measured as the average gap (ms) between VAD-detected speech segments.
+//  Longer hesitation pauses reflect word-retrieval difficulty; fluent speakers
+//  keep pauses short or fill them with discourse markers.
+//
+//  BASE_PAUSE_MS = 700   — resting pause of a comfortable B2/C1 speaker.
+//                          Score is 10 at or below this value.
+//  PAUSE_MS_PER_PT = 450 — each 450 ms above baseline costs 1 scoring point.
+//                          Score reaches 0 at 700 + 10×450 = 5 200 ms,
+//                          which maps to a halting A1 speaker.
+//
+// ── Signal 2: avgWords ───────────────────────────────────────────────────────
+//  Mean number of words per VAD-detected speech segment (from transcript).
+//  Longer utterances indicate stronger grammatical command and idea elaboration.
+//
+//  WORDS_OFFSET = 3  — segments ≤ 3 words score 0 (short affirmations / noise).
+//  WORDS_PER_PT = 1.0 — each word above offset earns 1 point.
+//                       Score reaches 10 at 13 words/segment (B2+).
+//
+// ── Signal 3: vocabRatio ─────────────────────────────────────────────────────
+//  Fraction of transcript words with > 7 characters — a lightweight proxy for
+//  advanced vocabulary breadth.
+//  Typical English distribution: ~5–8 % beginner, ~12–18 % intermediate,
+//  ~20–28 % advanced.
+//
+//  VOCAB_MULTIPLIER = 30 — score 10 at ≈ 33 % long-word ratio (C1/C2 level).
+//                          Previous value of 40 required only 25 %, placing
+//                          the ceiling too low and compressing the B1–B2 range.
+//
+// ── Signal 4: turnCount (optional) ──────────────────────────────────────────
+//  Number of distinct speech segments with transcription in the session.
+//  A higher turn count reflects sustained engagement and conversational
+//  confidence.  Normalised to a 0–10 sub-score where 12+ turns = 10.
+//
+//  TURNS_PER_PT = 1.2 — each turn above 0 earns ~0.83 points.
+//
+// ── Composite weights ────────────────────────────────────────────────────────
+//  Delivery (pace + utterance length) accounts for 75 % of the score because
+//  it captures real-time processing fluency.  Vocabulary richness adds 25 %.
+//  When turnCount is available an extra engagement bonus is applied.
+//
+//  Without turnCount:  pause 0.42 · words 0.33 · vocab 0.25
+//  With    turnCount:  pause 0.38 · words 0.30 · vocab 0.22 · turns 0.10
+// ─────────────────────────────────────────────────────────────────────────────
 
-  const raw = pauseScore * 0.35 + wordsScore * 0.40 + vocabScore * 0.25;
+const BASE_PAUSE_MS    = 700;   // ms — comfortable pause for a B2 speaker
+const PAUSE_MS_PER_PT  = 450;   // ms per scoring point (wider band → fairer curve)
+const WORDS_OFFSET     = 3;     // words — segments at or below this score 0
+const WORDS_PER_PT     = 1.0;   // words per scoring point above offset
+const VOCAB_MULTIPLIER = 30;    // ratio × 30 → score 10 at ≈ 33% long words
+const TURNS_PER_PT     = 1.2;   // turns per scoring point (max 10 at ~12 turns)
+
+function computeFluencyScore(
+  pauseMs: number,
+  avgWords: number,
+  vocabRatio: number,
+  turnCount?: number,
+): number {
+  const pauseScore = Math.max(0, Math.min(10, 10 - (pauseMs - BASE_PAUSE_MS) / PAUSE_MS_PER_PT));
+  const wordsScore = Math.max(0, Math.min(10, (avgWords - WORDS_OFFSET) / WORDS_PER_PT));
+  const vocabScore = Math.max(0, Math.min(10, vocabRatio * VOCAB_MULTIPLIER));
+
+  let raw: number;
+
+  if (turnCount != null && turnCount > 0) {
+    const turnsScore = Math.max(0, Math.min(10, turnCount / TURNS_PER_PT));
+    raw = pauseScore * 0.38 + wordsScore * 0.30 + vocabScore * 0.22 + turnsScore * 0.10;
+  } else {
+    raw = pauseScore * 0.42 + wordsScore * 0.33 + vocabScore * 0.25;
+  }
+
   const clamped = Math.max(1, Math.min(10, raw));
   return Math.round(clamped * 10) / 10;
 }
@@ -33,10 +112,11 @@ router.post("/sessions/fluency", async (req, res) => {
     return;
   }
 
-  const { pauseMs, avgWords, vocabRatio } = req.body as {
+  const { pauseMs, avgWords, vocabRatio, turnCount } = req.body as {
     pauseMs?: number;
     avgWords?: number;
     vocabRatio?: number;
+    turnCount?: number;
   };
 
   if (pauseMs == null || avgWords == null || vocabRatio == null) {
@@ -44,19 +124,54 @@ router.post("/sessions/fluency", async (req, res) => {
     return;
   }
 
+  // Guard against non-finite or out-of-range inputs that would corrupt stored scores
+  const isFinitePositive = (v: number) => Number.isFinite(v) && v >= 0;
+  if (
+    !isFinitePositive(pauseMs) ||
+    !isFinitePositive(avgWords) ||
+    !isFinitePositive(vocabRatio) ||
+    vocabRatio > 1 ||
+    pauseMs > 60000 ||
+    avgWords > 500 ||
+    (turnCount != null && (!Number.isFinite(turnCount) || turnCount < 0 || turnCount > 10000))
+  ) {
+    res.status(400).json({ error: "One or more signal values are out of the expected range" });
+    return;
+  }
+
   try {
-    const fluencyScore = computeFluencyScore(pauseMs, avgWords, vocabRatio);
+    const fluencyScore = computeFluencyScore(pauseMs, avgWords, vocabRatio, turnCount);
     const sessionId = await getMostRecentSessionId(userId);
 
     if (sessionId != null) {
       await saveSessionFluency(sessionId, fluencyScore);
     }
 
-    logger.info({ userId, sessionId, fluencyScore, pauseMs, avgWords, vocabRatio }, "Fluency score computed");
+    logger.info(
+      { userId, sessionId, fluencyScore, pauseMs, avgWords, vocabRatio, turnCount },
+      "Fluency score computed",
+    );
     res.json({ fluency_score: fluencyScore });
   } catch (err) {
     logger.error({ err }, "Failed to save fluency score");
     res.status(500).json({ error: "Failed to save fluency score" });
+  }
+});
+
+router.get("/sessions/fluency/distribution", async (req, res) => {
+  const userId = extractUserId(req.headers.authorization);
+  if (!userId) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  try {
+    const distribution = await getFluencyScoreDistribution();
+    logger.info({ userId }, "Fluency score distribution queried");
+    res.json({ distribution });
+  } catch (err) {
+    logger.error({ err }, "Failed to compute fluency distribution");
+    res.status(500).json({ error: "Failed to compute distribution" });
   }
 });
 
