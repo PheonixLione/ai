@@ -1,0 +1,331 @@
+import { useEffect, useState } from "react";
+
+function getApiBase(): string {
+  return `${window.location.protocol}//${window.location.host}`;
+}
+
+type SessionRow = {
+  id: number;
+  summary: string;
+  created_at: string;
+};
+
+type MistakeType = {
+  mistakeType: string;
+  count: number;
+};
+
+type RecentError = {
+  original_text: string;
+  corrected_text: string;
+  mistake_type: string;
+  created_at: string;
+};
+
+type DashboardData = {
+  totalSessions: number;
+  totalCorrections: number;
+  sessions: SessionRow[];
+  topMistakes: MistakeType[];
+  recentErrors: RecentError[];
+  recentSummary: string | null;
+};
+
+function formatDate(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function StatCard({ label, value, icon }: { label: string; value: string | number; icon: React.ReactNode }) {
+  return (
+    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 flex items-center gap-4">
+      <div className="w-11 h-11 rounded-xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center shrink-0 text-indigo-300">
+        {icon}
+      </div>
+      <div className="min-w-0">
+        <p className="text-2xl font-bold text-white leading-none">{value}</p>
+        <p className="text-xs text-indigo-300/70 mt-1 font-medium">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+function MistakeBar({ label, count, max }: { label: string; count: number; max: number }) {
+  const pct = max > 0 ? Math.round((count / max) * 100) : 0;
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm text-white/80 truncate capitalize">{label}</span>
+        <span className="text-xs font-semibold text-indigo-300 shrink-0 tabular-nums">{count}×</span>
+      </div>
+      <div className="h-2.5 rounded-full bg-white/10 overflow-hidden">
+        <div
+          className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-700"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+export default function Dashboard({ token, onBack }: { token: string; onBack: () => void }) {
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"overview" | "sessions" | "mistakes">("overview");
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    fetch(`${getApiBase()}/api/dashboard`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json() as Promise<DashboardData>;
+      })
+      .then((d) => {
+        if (!cancelled) {
+          setData(d);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load");
+          setLoading(false);
+        }
+      });
+
+    return () => { cancelled = true; };
+  }, [token]);
+
+  const maxMistakeCount = data?.topMistakes[0]?.count ?? 1;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-x-hidden">
+      <div className="absolute inset-0 pointer-events-none">
+        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
+        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
+      </div>
+
+      <div className="relative z-10 flex flex-col flex-1 max-w-3xl mx-auto w-full px-4 py-6 gap-6">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-white/60 hover:text-white transition-all"
+          >
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+          <div>
+            <h1 className="text-xl font-bold text-white">My Progress</h1>
+            <p className="text-indigo-300/70 text-xs">Your Coach Aria training history</p>
+          </div>
+        </div>
+
+        {loading && (
+          <div className="flex-1 flex items-center justify-center gap-3 text-indigo-300/60">
+            <div className="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
+            <span className="text-sm">Loading your progress...</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="bg-red-500/10 border border-red-500/25 rounded-2xl px-5 py-4 text-red-300 text-sm">
+            Could not load dashboard: {error}
+          </div>
+        )}
+
+        {data && !loading && (
+          <>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <StatCard
+                label="Sessions Completed"
+                value={data.totalSessions}
+                icon={
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
+                  </svg>
+                }
+              />
+              <StatCard
+                label="Grammar Corrections"
+                value={data.totalCorrections}
+                icon={
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
+                  </svg>
+                }
+              />
+              <StatCard
+                label="Top Mistake"
+                value={data.topMistakes[0]?.mistakeType ?? "None yet"}
+                icon={
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
+                  </svg>
+                }
+              />
+            </div>
+
+            <div className="flex rounded-xl bg-black/20 p-1 gap-1">
+              {(["overview", "sessions", "mistakes"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  onClick={() => setActiveTab(tab)}
+                  className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-all duration-200 capitalize ${
+                    activeTab === tab
+                      ? "bg-indigo-600 text-white shadow-md"
+                      : "text-white/50 hover:text-white/80"
+                  }`}
+                >
+                  {tab === "overview" ? "Overview" : tab === "sessions" ? "Sessions" : "Mistakes"}
+                </button>
+              ))}
+            </div>
+
+            {activeTab === "overview" && (
+              <div className="space-y-4">
+                {data.recentSummary ? (
+                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <div className="w-2 h-2 rounded-full bg-emerald-400" />
+                      <h2 className="text-sm font-semibold text-white">Most Recent Session</h2>
+                      {data.sessions[0] && (
+                        <span className="ml-auto text-xs text-indigo-300/60">{formatDate(data.sessions[0].created_at)}</span>
+                      )}
+                    </div>
+                    <p className="text-sm text-white/70 leading-relaxed">{data.recentSummary}</p>
+                  </div>
+                ) : (
+                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 text-center text-white/40 text-sm">
+                    No sessions yet — start a session to see your progress here!
+                  </div>
+                )}
+
+                {data.topMistakes.length > 0 && (
+                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-4">
+                    <h2 className="text-sm font-semibold text-white">Grammar Mistake Breakdown</h2>
+                    <div className="space-y-3">
+                      {data.topMistakes.slice(0, 5).map((m) => (
+                        <MistakeBar
+                          key={m.mistakeType}
+                          label={m.mistakeType}
+                          count={m.count}
+                          max={maxMistakeCount}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {data.recentErrors.length > 0 && (
+                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
+                    <h2 className="text-sm font-semibold text-white">Recent Corrections</h2>
+                    <div className="space-y-3">
+                      {data.recentErrors.slice(0, 5).map((e, i) => (
+                        <div key={i} className="rounded-xl bg-white/5 border border-white/10 p-3.5 space-y-2">
+                          <div className="flex items-start gap-2">
+                            <span className="text-red-400 text-sm font-bold shrink-0">✗</span>
+                            <p className="text-red-300/90 text-sm leading-snug">{e.original_text}</p>
+                          </div>
+                          <div className="flex items-start gap-2">
+                            <span className="text-emerald-400 text-sm font-bold shrink-0">✓</span>
+                            <p className="text-emerald-300 text-sm leading-snug">{e.corrected_text}</p>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-block px-2 py-0.5 rounded-full text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium capitalize">
+                              {e.mistake_type}
+                            </span>
+                            <span className="text-xs text-white/30">{formatDate(e.created_at)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === "sessions" && (
+              <div className="space-y-3">
+                {data.sessions.length === 0 ? (
+                  <div className="bg-white/5 border border-white/10 rounded-2xl p-8 text-center text-white/40 text-sm">
+                    No sessions recorded yet.
+                  </div>
+                ) : (
+                  data.sessions.map((s) => (
+                    <div key={s.id} className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <div className="w-2 h-2 rounded-full bg-indigo-400 shrink-0" />
+                          <span className="text-xs font-semibold text-indigo-300">Session #{s.id}</span>
+                        </div>
+                        <span className="text-xs text-white/40">{formatDate(s.created_at)}</span>
+                      </div>
+                      <p className="text-sm text-white/70 leading-relaxed">{s.summary}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {activeTab === "mistakes" && (
+              <div className="space-y-4">
+                {data.topMistakes.length === 0 ? (
+                  <div className="bg-white/5 border border-white/10 rounded-2xl p-8 text-center text-white/40 text-sm">
+                    No grammar corrections recorded yet.
+                  </div>
+                ) : (
+                  <>
+                    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-4">
+                      <h2 className="text-sm font-semibold text-white">Mistakes by Category</h2>
+                      <div className="space-y-3.5">
+                        {data.topMistakes.map((m) => (
+                          <MistakeBar
+                            key={m.mistakeType}
+                            label={m.mistakeType}
+                            count={m.count}
+                            max={maxMistakeCount}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
+                      <h2 className="text-sm font-semibold text-white">All Corrections</h2>
+                      <div className="space-y-3">
+                        {data.recentErrors.map((e, i) => (
+                          <div key={i} className="rounded-xl bg-white/5 border border-white/10 p-3.5 space-y-2">
+                            <div className="flex items-start gap-2">
+                              <span className="text-red-400 text-sm font-bold shrink-0">✗</span>
+                              <p className="text-red-300/90 text-sm leading-snug">{e.original_text}</p>
+                            </div>
+                            <div className="flex items-start gap-2">
+                              <span className="text-emerald-400 text-sm font-bold shrink-0">✓</span>
+                              <p className="text-emerald-300 text-sm leading-snug">{e.corrected_text}</p>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-block px-2 py-0.5 rounded-full text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium capitalize">
+                                {e.mistake_type}
+                              </span>
+                              <span className="text-xs text-white/30">{formatDate(e.created_at)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
