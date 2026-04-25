@@ -6,6 +6,12 @@ import { JWT_SECRET } from "./auth";
 
 const router = Router();
 
+const ADMIN_SECRET = process.env["ADMIN_SECRET"] ?? null;
+
+if (!ADMIN_SECRET) {
+  logger.warn("ADMIN_SECRET is not set — secret-header access to admin endpoints is disabled");
+}
+
 function extractUserId(authHeader: string | undefined): number | null {
   if (!authHeader?.startsWith("Bearer ")) return null;
   try {
@@ -13,6 +19,19 @@ function extractUserId(authHeader: string | undefined): number | null {
     return payload.userId;
   } catch {
     return null;
+  }
+}
+
+function isAdminRequest(authHeader: string | undefined, adminHeader: string | undefined): boolean {
+  if (ADMIN_SECRET && adminHeader && adminHeader === ADMIN_SECRET) {
+    return true;
+  }
+  if (!authHeader?.startsWith("Bearer ")) return false;
+  try {
+    const payload = jwt.verify(authHeader.slice(7), JWT_SECRET) as { userId: number; isAdmin?: boolean };
+    return payload.isAdmin === true;
+  } catch {
+    return false;
   }
 }
 
@@ -159,15 +178,20 @@ router.post("/sessions/fluency", async (req, res) => {
 });
 
 router.get("/sessions/fluency/distribution", async (req, res) => {
-  const userId = extractUserId(req.headers.authorization);
-  if (!userId) {
-    res.status(401).json({ error: "Unauthorized" });
+  const adminHeader = req.headers["x-admin-secret"] as string | undefined;
+  if (!isAdminRequest(req.headers.authorization, adminHeader)) {
+    const userId = extractUserId(req.headers.authorization);
+    if (!userId) {
+      res.status(401).json({ error: "Unauthorized" });
+    } else {
+      res.status(403).json({ error: "Forbidden" });
+    }
     return;
   }
 
   try {
     const distribution = await getFluencyScoreDistribution();
-    logger.info({ userId }, "Fluency score distribution queried");
+    logger.info("Fluency score distribution queried by admin");
     res.json({ distribution });
   } catch (err) {
     logger.error({ err }, "Failed to compute fluency distribution");
