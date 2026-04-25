@@ -45,9 +45,12 @@ function getApiBase(): string {
   return `${window.location.protocol}//${window.location.host}`;
 }
 
-function getWsUrl(scenario: string, token: string): string {
+function getWsUrl(scenario: string, token: string, vadThreshold?: number): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const params = new URLSearchParams({ scenario, token });
+  if (vadThreshold !== undefined) {
+    params.set("vadThreshold", vadThreshold.toFixed(2));
+  }
   return `${proto}//${window.location.host}${WS_PATH}?${params.toString()}`;
 }
 
@@ -269,6 +272,7 @@ export default function App() {
   const [micRmsDebug, setMicRmsDebug] = useState(0);
   const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedMicId, setSelectedMicId] = useState("");
+  const [micSensitivity, setMicSensitivity] = useState(0.5);
   const [micTestStatus, setMicTestStatus] = useState<"idle" | "testing" | "granted" | "denied">("idle");
   const [micTestMessage, setMicTestMessage] = useState("");
   const [corrections, setCorrections] = useState<Correction[]>([]);
@@ -670,7 +674,8 @@ export default function App() {
       processor.connect(silentGain);
       silentGain.connect(audioCtx.destination);
 
-      const ws = new WebSocket(getWsUrl(scenarioOverride ?? selectedScenario ?? "casual_chat", token));
+      const vadThreshold = parseFloat((1 - micSensitivity).toFixed(2));
+      const ws = new WebSocket(getWsUrl(scenarioOverride ?? selectedScenario ?? "casual_chat", token, vadThreshold));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
@@ -806,7 +811,7 @@ export default function App() {
           : `Failed to start: ${msg}`,
       });
     }
-  }, [handleMessage, handleLogout, selectedMicId, selectedScenario, stopAiAudio, stopSession, token]);
+  }, [handleMessage, handleLogout, micSensitivity, selectedMicId, selectedScenario, stopAiAudio, stopSession, token]);
 
   useEffect(() => {
     return () => { stopSession(); };
@@ -1411,6 +1416,28 @@ export default function App() {
                   ))}
                 </select>
               )}
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-indigo-300/70 text-xs font-medium">Mic Sensitivity</label>
+                  <span className="text-indigo-300/50 text-xs">
+                    {micSensitivity < 0.35 ? "Low" : micSensitivity > 0.65 ? "High" : "Balanced"}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  value={micSensitivity}
+                  onChange={(e) => setMicSensitivity(parseFloat(e.target.value))}
+                  className="w-full accent-indigo-400 cursor-pointer"
+                />
+                <div className="flex justify-between text-indigo-300/40 text-xs">
+                  <span>Less sensitive</span>
+                  <span>More sensitive</span>
+                </div>
+              </div>
 
               <button
                 onClick={testMicrophone}

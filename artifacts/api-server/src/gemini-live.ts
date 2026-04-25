@@ -11,9 +11,15 @@ import { VAD_MODEL_PATH, loadAndVerifyVadSession } from "./vad-bootstrap";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
-// Speech probability threshold: chunks scoring below 0.5 are considered non-speech and dropped.
-// Chunks scoring >= 0.5 are forwarded to Gemini unchanged.
-const VAD_THRESHOLD = 0.5;
+// Default speech-probability threshold for Silero VAD.
+// Overridable via the VAD_THRESHOLD environment variable (must be a number in [0.0, 1.0]).
+// Per-connection overrides are accepted via the `vadThreshold` WebSocket query parameter.
+// Lower values → more sensitive (picks up quiet/noisy speech); higher → stricter (non-speech only).
+const DEFAULT_VAD_THRESHOLD = (() => {
+  const env = parseFloat(process.env["VAD_THRESHOLD"] ?? "");
+  if (!isNaN(env)) return Math.max(0, Math.min(1, env));
+  return 0.5;
+})();
 
 // Module-level ONNX inference session — null until the model loads successfully.
 // If loading fails, VAD is disabled and all audio is forwarded (safe fallback).
@@ -214,13 +220,20 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     const scenario = reqUrl.searchParams.get("scenario");
     const token = reqUrl.searchParams.get("token");
 
+    // Per-connection VAD threshold — parsed from ?vadThreshold=<float>, clamped to [0.0, 1.0].
+    // Falls back to the server-wide default (env var or 0.5).
+    const vadThresholdParam = parseFloat(reqUrl.searchParams.get("vadThreshold") ?? "");
+    const VAD_THRESHOLD = isNaN(vadThresholdParam)
+      ? DEFAULT_VAD_THRESHOLD
+      : Math.max(0, Math.min(1, vadThresholdParam));
+
     // Verify JWT — reject connection if invalid
     let userId: number | null = null;
     if (token) {
       try {
         const payload = jwt.verify(token, JWT_SECRET) as { userId: number; username: string };
         userId = payload.userId;
-        logger.info({ url: req.url, scenario, userId }, "Browser client connected");
+        logger.info({ url: req.url, scenario, userId, vadThreshold: VAD_THRESHOLD }, "Browser client connected");
       } catch {
         logger.warn("WS connection rejected: invalid JWT");
         clientWs.close(4401, "Unauthorized");
