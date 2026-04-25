@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { StreakWidget } from "./components/StreakWidget";
 
 function getApiBase(): string {
   return `${window.location.protocol}//${window.location.host}`;
@@ -30,6 +31,9 @@ type DashboardData = {
   recentErrors: RecentError[];
   recentSummary: string | null;
   latestFluencyScore: number | null;
+  currentStreak: number;
+  longestStreak: number;
+  weekActivity: boolean[];
 };
 
 function formatDate(iso: string): string {
@@ -228,6 +232,14 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
 
             {activeTab === "overview" && (
               <div className="space-y-4">
+                <div className="flex justify-center">
+                  <StreakWidget
+                    currentStreak={data.currentStreak}
+                    longestStreak={data.longestStreak}
+                    weekActivity={data.weekActivity}
+                  />
+                </div>
+
                 {data.latestFluencyScore != null && (
                   <FluencyCard score={data.latestFluencyScore} />
                 )}
