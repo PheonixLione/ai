@@ -350,6 +350,13 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
     let vadRingBuf = new Float32Array(VAD_WINDOW * 4); // pre-allocated ring buffer
     let vadRingLen = 0; // number of valid samples currently in vadRingBuf
 
+    // Raw PCM chunks (Int16 LE, as received from the browser) that are waiting for
+    // VAD confirmation. Populated when accumulated samples are still < 512 so no
+    // window can be scored yet. Flushed to Gemini once speech is confirmed (score
+    // >= VAD_THRESHOLD on at least one window); discarded when all windows are
+    // non-speech. This ensures no speech audio is lost for sub-512-sample chunks.
+    let vadPendingRaw: Buffer[] = [];
+
     // Serialisation queue for VAD inference: each chunk's processing is chained onto
     // this promise so that chunks are always processed in strict arrival order.
     // This prevents concurrent reads/writes to vadState and avoids out-of-order
@@ -452,13 +459,18 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       // WebSocket chunk sizes we accumulate incoming PCM in a ring buffer (vadRingBuf)
       // and consume it in fixed 512-sample (VAD_WINDOW) windows.
       //
-      // Decision rule: if ANY 512-sample window in the incoming chunk scores >= 0.5
-      // (speech), the original chunk is forwarded to Gemini unchanged. If all windows
-      // score < 0.5 (non-speech / not enough samples to fill a window yet), the chunk
-      // is dropped. This preserves the original binary PCM frame sent to Gemini.
+      // Decision rule: a chunk is forwarded to Gemini only if at least one complete
+      // 512-sample window scored >= 0.5 (speech). If all scored windows are below
+      // threshold the chunk is dropped. If the accumulated samples haven't yet reached
+      // 512, they remain in vadRingBuf and will be evaluated once enough audio arrives.
       // ---------------------------------------------------------------------------
       if (vadSession) {
         try {
+          // Enqueue this raw chunk immediately so it can be flushed to Gemini later
+          // if and when a 512-sample window confirms speech. The pending queue holds
+          // all raw bytes that have not yet been confirmed or denied by VAD.
+          vadPendingRaw.push(raw);
+
           // Convert incoming Int16 little-endian PCM to Float32 normalised to [-1, 1]
           // and append to the per-connection ring buffer.
           const numSamples = Math.floor(raw.length / 2); // 2 bytes per Int16 sample
@@ -476,10 +488,10 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             vadRingLen += numSamples;
 
             // Process all complete 512-sample windows from the ring buffer.
-            // At least one window with confidence >= 0.5 means this chunk contains speech.
-            // windowsProcessed tracks whether we scored anything at all: if the ring
-            // buffer still has < 512 samples after appending this chunk, no decision
-            // can be made yet and the chunk is forwarded as undecidable (pass-through).
+            // At least one window with confidence >= VAD_THRESHOLD means speech was
+            // detected. windowsProcessed === 0 means we haven't yet accumulated
+            // enough samples to score any window; the raw chunk stays in vadPendingRaw
+            // and will be re-evaluated when the next chunk arrives.
             let chunkHasSpeech = false;
             let windowsProcessed = 0;
             while (vadRingLen >= VAD_WINDOW) {
@@ -516,30 +528,49 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
 
             // Re-check all gating conditions after the async inference calls.
             // State variables (turnInterrupted, inActivityWindow, geminiSession) may have
-            // changed while awaiting — e.g. a barge-in may have arrived mid-inference —
-            // so we guard again to avoid forwarding a now-invalid chunk to Gemini.
-            if (!geminiSession || turnInterrupted || !inActivityWindow) return;
+            // changed while awaiting — e.g. a barge-in may have arrived mid-inference.
+            // Discard the pending queue on stale state to avoid sending orphaned audio.
+            if (!geminiSession || turnInterrupted || !inActivityWindow) {
+              vadPendingRaw = [];
+              return;
+            }
 
             if (windowsProcessed === 0) {
-              // The incoming chunk plus buffered samples are still < 512 samples:
-              // no VAD window could be evaluated so no drop decision can be made.
-              // Forward the chunk rather than silently discard undecidable audio.
-              logger.debug({ bytes: raw.length, vadRingLen }, "VAD: undecidable (< 1 window) — forwarding");
+              // Accumulated samples still < 512: no window scored yet.
+              // The raw chunk is already in vadPendingRaw; do nothing further here.
+              // It will be re-evaluated together with the next incoming chunk(s).
+              logger.debug({ bytes: raw.length, vadRingLen, pending: vadPendingRaw.length }, "VAD: buffering (< 1 window accumulated)");
+              return;
             } else if (!chunkHasSpeech) {
-              // All scored windows were below threshold — drop the chunk.
-              // Dropping avoids polluting the Gemini session with non-speech noise.
-              logger.debug({ bytes: raw.length, windowsProcessed }, "VAD: non-speech chunk dropped");
+              // All scored windows were below threshold — discard all pending audio.
+              // No speech was detected across the accumulated windows.
+              logger.debug({ bytes: raw.length, windowsProcessed }, "VAD: non-speech — pending queue discarded");
+              vadPendingRaw = [];
               return;
             } else {
-              // At least one window was speech (confidence >= 0.5) — forward the chunk.
-              logger.debug({ bytes: raw.length, windowsProcessed }, "VAD: speech chunk forwarded");
+              // At least one window confirmed speech — flush the entire pending queue
+              // to Gemini. This includes sub-512-sample chunks from earlier calls that
+              // were buffered while waiting for enough data to score a full window.
+              logger.debug({ pending: vadPendingRaw.length, windowsProcessed }, "VAD: speech confirmed — flushing pending queue");
+              for (const pendingChunk of vadPendingRaw) {
+                geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
+              }
+              vadPendingRaw = [];
+              return; // Already sent; skip the unconditional send below.
             }
           }
         } catch (err) {
           // If VAD inference throws for any reason (e.g. unexpected tensor shape),
-          // log a warning and fall through to forward the chunk anyway.
-          // This fallback-to-pass-through design ensures a VAD failure never silences the user.
-          logger.warn({ err, bytes: raw.length }, "VAD inference error — forwarding chunk as fallback");
+          // log a warning and flush all pending raw audio (including the current chunk)
+          // so that a VAD failure never silences the user.
+          logger.warn({ err, bytes: raw.length, pending: vadPendingRaw.length }, "VAD inference error — flushing pending queue as fallback");
+          if (geminiSession && !turnInterrupted && inActivityWindow) {
+            for (const pendingChunk of vadPendingRaw) {
+              geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
+            }
+          }
+          vadPendingRaw = [];
+          return; // Pending queue already flushed (or discarded); skip the send below.
         }
       }
 
