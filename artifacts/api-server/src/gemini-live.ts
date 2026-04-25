@@ -4,7 +4,13 @@ import { randomBytes } from "crypto";
 import jwt from "jsonwebtoken";
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
 import { logger } from "./lib/logger";
-import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
+import { logGrammarError, logSession, saveUserMemory, getUserMemories, deleteUserMemory, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
+
+const MEMORY_KEY_ALLOWLIST = new Set([
+  "name", "nickname", "age", "city", "country", "job", "hobby", "hobbies",
+  "goal", "english_goal", "native_language", "interests", "family",
+  "personality", "learning_style", "favourite_topics", "level",
+]);
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
@@ -73,6 +79,13 @@ TONE ADAPTATION — MOOD & ENERGY:
   • ENERGETIC / UPBEAT: Match their energy — be more lively and playful. Pick up the pace. Use more humour and enthusiasm. Challenge them a little more. "Love the energy — let's make the most of it!"
 - If you receive a SESSION MOOD HINT below, use it to calibrate your opening tone before the user has spoken.
 - Always stay responsive: if the user's mood shifts mid-session, shift with them.
+
+MEMORY MANAGEMENT:
+- Before telling the user what you remember about them, always call list_user_memories first to check what is actually stored.
+- When the user asks you to remember something, confirm with them before calling save_user_memory: "Got it — shall I save that for future sessions?"
+- When the user asks you to forget something, confirm before calling delete_user_memory: "Sure — want me to remove that from my notes?"
+- After saving or deleting a memory, always confirm out loud: "Done! I've updated my notes about you."
+- Only save facts that genuinely help future coaching. Do not save one-time moods, temporary states, or irrelevant details.
 `.trim();
 
 const ONBOARDING_SYSTEM_PROMPT = `
@@ -228,14 +241,12 @@ function buildSystemInstruction(
     const facts = memories.map((m) => `  - ${m.key}: ${m.value}`).join("\n");
     memoryBlock = `\n\nUSER MEMORY (use from the very first word):\n${facts}`;
   }
+
   if (summaries.length > 0) {
     const summaryLines = summaries.map((s, i) => `  ${i + 1}. ${s}`).join("\n");
-    memoryBlock += `\n\nRecent session notes (newest first):\n${summaryLines}`;
-  }
-  if (memoryBlock) {
-    memoryBlock += "\n\nGreet the user by name if you know it and weave in their interests naturally.";
+    memoryBlock += `\n\nPREVIOUS SESSION CONTEXT (newest first):\n${summaryLines}\n\nAt the start of this session, briefly recall something from last time (e.g. "Last time we talked about your job interview prep — how did that go?") and ask whether the user wants to continue that topic or try something different. Keep it warm and natural — one sentence is enough.`;
   } else {
-    memoryBlock = `\n\nEARLY SESSION GOAL: This looks like an early session — you don't know much about the user yet. Your main goal right now is to learn their name, find out why they're learning English, and discover one or two interests you can weave into future conversations. Ask warm, curious questions and listen carefully.`;
+    memoryBlock += `\n\nEARLY SESSION PRIORITY: This user has no previous session history. Your first priority is to warmly learn: (1) their name, (2) why they are learning English, and (3) one interest or hobby. Ask these in a natural, curious way — not as a list. Listen carefully and use what you learn to make the rest of the session feel personal.`;
   }
 
   const fluencyBlock = buildFluencyBlock(fluencyScore);
@@ -324,6 +335,12 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
 
     // Facts saved via save_user_memory this session — used for auto-summary on disconnect
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
+
+    // Track session start time for minimum-duration check
+    const sessionStartTime = Date.now();
+
+    // Turn counter for AI summary threshold
+    let sessionTurnCount = 0;
 
     // Guard: true while activityStart has been forwarded to Gemini and activityEnd has not yet been sent
     let activitySignalSent = false;
@@ -519,6 +536,33 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
                           required: ["word"],
                         },
                       },
+                      {
+                        name: "delete_user_memory",
+                        description:
+                          "Delete a previously saved personal fact about the user. " +
+                          "Use this when the user explicitly asks you to forget something.",
+                        parameters: {
+                          type: Type.OBJECT,
+                          properties: {
+                            key: {
+                              type: Type.STRING,
+                              description: "The key of the memory to delete, e.g. 'hobby', 'city'.",
+                            },
+                          },
+                          required: ["key"],
+                        },
+                      },
+                      {
+                        name: "list_user_memories",
+                        description:
+                          "Retrieve all personal facts currently saved about the user. " +
+                          "Call this before telling the user what you remember about them.",
+                        parameters: {
+                          type: Type.OBJECT,
+                          properties: {},
+                          required: [],
+                        },
+                      },
                     ],
               },
             ],
@@ -607,6 +651,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
                     const beforeAiSpeaking = aiSpeaking;
                     const beforeInterrupted = turnInterrupted;
                     aiSpeaking = false;
+                    sessionTurnCount++;
                     logger.info({
                       ts: Date.now(),
                       event: "turnComplete",
@@ -675,12 +720,38 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
                       }
 
                       if (name === "save_user_memory" && args && userId) {
+                        const normalizedKey = (args.key ?? "").toLowerCase().trim();
+                        if (!MEMORY_KEY_ALLOWLIST.has(normalizedKey)) {
+                          logger.info({ key: normalizedKey }, "save_user_memory: key not in allowlist — skipping");
+                          functionResponses.push({ id: callId, name, response: { output: "ignored", reason: "key not in allowlist" } });
+                        } else {
+                          try {
+                            await saveUserMemory(userId, args.key ?? "", args.value ?? "");
+                            sessionMemoriesSaved.push({ key: args.key ?? "", value: args.value ?? "" });
+                            functionResponses.push({ id: callId, name, response: { output: "success" } });
+                          } catch (err) {
+                            logger.error({ err }, "Failed to save user memory");
+                            functionResponses.push({ id: callId, name, response: { output: "error", message: String(err) } });
+                          }
+                        }
+                      }
+
+                      if (name === "delete_user_memory" && args && userId) {
                         try {
-                          await saveUserMemory(userId, args.key ?? "", args.value ?? "");
-                          sessionMemoriesSaved.push({ key: args.key ?? "", value: args.value ?? "" });
+                          await deleteUserMemory(userId, args.key ?? "");
                           functionResponses.push({ id: callId, name, response: { output: "success" } });
                         } catch (err) {
-                          logger.error({ err }, "Failed to save user memory");
+                          logger.error({ err }, "Failed to delete user memory");
+                          functionResponses.push({ id: callId, name, response: { output: "error", message: String(err) } });
+                        }
+                      }
+
+                      if (name === "list_user_memories" && userId) {
+                        try {
+                          const memories = await getUserMemories(userId);
+                          functionResponses.push({ id: callId, name, response: { output: JSON.stringify(memories) } });
+                        } catch (err) {
+                          logger.error({ err }, "Failed to list user memories");
                           functionResponses.push({ id: callId, name, response: { output: "error", message: String(err) } });
                         }
                       }
@@ -968,15 +1039,34 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           logger.warn({ err }, "Failed to log session");
         }
       }
-      // Auto-summarise: if facts were saved this session, record a human-readable summary
+      // Auto-summarise: generate an AI coaching summary if the session was meaningful
       // Skip for onboarding sessions — they are not regular practice sessions
-      if (!isOnboarding && userId && sessionMemoriesSaved.length > 0) {
+      const sessionDurationSecs = (Date.now() - sessionStartTime) / 1000;
+      const sessionHadMeaningfulActivity = sessionMemoriesSaved.length > 0 || sessionTurnCount > 5;
+      if (!isOnboarding && userId && sessionDurationSecs > 60 && sessionHadMeaningfulActivity) {
         try {
           const date = new Date().toISOString().split("T")[0];
-          const facts = sessionMemoriesSaved.map((m) => `${m.key}: ${m.value}`).join(", ");
-          const summary = `Session ${date}: Learned — ${facts}.`;
+          const factsText = sessionMemoriesSaved.length > 0
+            ? sessionMemoriesSaved.map((m) => `${m.key}: ${m.value}`).join(", ")
+            : "no new facts saved";
+
+          let summary: string;
+          try {
+            const summaryPrompt = `You are an English coaching assistant. Write a 2-3 sentence coaching note summarising a session that took place on ${date}. The session lasted about ${Math.round(sessionDurationSecs)} seconds and had ${sessionTurnCount} conversation turns. Facts learned about the user this session: ${factsText}. Write in a warm, professional tone. Focus on what was practised, any progress observed, and what to focus on next. Do not use bullet points. Output only the summary sentences, nothing else.`;
+            const response = await ai.models.generateContent({
+              model: "gemini-2.0-flash",
+              contents: [{ role: "user", parts: [{ text: summaryPrompt }] }],
+            });
+            summary = response.text?.trim() ?? "";
+            if (!summary) throw new Error("Empty AI summary response");
+            logger.info({ userId }, "AI-generated session summary created");
+          } catch (aiErr) {
+            logger.warn({ aiErr }, "AI summary generation failed — falling back to mechanical format");
+            summary = `Session ${date}: Practised conversation for ${Math.round(sessionDurationSecs)}s (${sessionTurnCount} turns). Facts noted — ${factsText}.`;
+          }
+
           await saveSessionSummary(userId, summary);
-          logger.info({ userId }, "Auto-summary saved on session end");
+          logger.info({ userId }, "Session summary saved on session end");
         } catch (err) {
           logger.warn({ err }, "Failed to auto-save session summary");
         }

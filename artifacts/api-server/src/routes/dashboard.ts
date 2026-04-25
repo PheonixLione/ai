@@ -3,7 +3,13 @@ import jwt from "jsonwebtoken";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger";
 import { JWT_SECRET } from "./auth";
-import { getLatestFluencyScore, getEarliestFluencyScore, getFluencyHistory } from "../db";
+import { getLatestFluencyScore, getEarliestFluencyScore, getFluencyHistory, getUserMemories, saveUserMemory, deleteUserMemory } from "../db";
+
+const MEMORY_KEY_ALLOWLIST = new Set([
+  "name", "nickname", "age", "city", "country", "job", "hobby", "hobbies",
+  "goal", "english_goal", "native_language", "interests", "family",
+  "personality", "learning_style", "favourite_topics", "level",
+]);
 
 const router = Router();
 
@@ -173,6 +179,87 @@ router.get("/dashboard", async (req, res) => {
   } catch (err) {
     logger.error({ err }, "Dashboard query failed");
     res.status(500).json({ error: "Failed to load dashboard" });
+  }
+});
+
+router.get("/memories/summaries", async (req, res) => {
+  const userId = extractUserId(req.headers.authorization);
+  if (!userId) { res.status(401).json({ error: "Unauthorized" }); return; }
+  try {
+    const result = await pool.query<{ id: number; summary: string; created_at: string }>(
+      `SELECT id, summary, created_at FROM session_summaries WHERE user_id = $1 ORDER BY created_at DESC`,
+      [userId]
+    );
+    res.json({ summaries: result.rows });
+  } catch (err) {
+    logger.error({ err }, "Failed to fetch summaries");
+    res.status(500).json({ error: "Failed to fetch summaries" });
+  }
+});
+
+router.delete("/memories/summaries/:id", async (req, res) => {
+  const userId = extractUserId(req.headers.authorization);
+  if (!userId) { res.status(401).json({ error: "Unauthorized" }); return; }
+  const id = parseInt(req.params["id"] ?? "", 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
+  try {
+    const check = await pool.query<{ user_id: number }>(
+      `SELECT user_id FROM session_summaries WHERE id = $1`,
+      [id]
+    );
+    if (check.rows.length === 0 || check.rows[0].user_id !== userId) {
+      res.status(404).json({ error: "Not found" }); return;
+    }
+    await pool.query(`DELETE FROM session_summaries WHERE id = $1`, [id]);
+    res.json({ success: true });
+  } catch (err) {
+    logger.error({ err }, "Failed to delete summary");
+    res.status(500).json({ error: "Failed to delete summary" });
+  }
+});
+
+router.get("/memories", async (req, res) => {
+  const userId = extractUserId(req.headers.authorization);
+  if (!userId) { res.status(401).json({ error: "Unauthorized" }); return; }
+  try {
+    const memories = await getUserMemories(userId);
+    res.json({ memories });
+  } catch (err) {
+    logger.error({ err }, "Failed to fetch memories");
+    res.status(500).json({ error: "Failed to fetch memories" });
+  }
+});
+
+router.put("/memories/:key", async (req, res) => {
+  const userId = extractUserId(req.headers.authorization);
+  if (!userId) { res.status(401).json({ error: "Unauthorized" }); return; }
+  const key = (req.params["key"] ?? "").toLowerCase().trim();
+  const value = (req.body as Record<string, unknown>)?.value;
+  if (!key || typeof value !== "string" || !value.trim()) {
+    res.status(400).json({ error: "Invalid key or value" }); return;
+  }
+  if (!MEMORY_KEY_ALLOWLIST.has(key)) {
+    res.status(400).json({ error: "Key not in allowlist" }); return;
+  }
+  try {
+    await saveUserMemory(userId, key, value);
+    res.json({ success: true });
+  } catch (err) {
+    logger.error({ err }, "Failed to update memory");
+    res.status(500).json({ error: "Failed to update memory" });
+  }
+});
+
+router.delete("/memories/:key", async (req, res) => {
+  const userId = extractUserId(req.headers.authorization);
+  if (!userId) { res.status(401).json({ error: "Unauthorized" }); return; }
+  const key = (req.params["key"] ?? "").toLowerCase().trim();
+  try {
+    await deleteUserMemory(userId, key);
+    res.json({ success: true });
+  } catch (err) {
+    logger.error({ err }, "Failed to delete memory");
+    res.status(500).json({ error: "Failed to delete memory" });
   }
 });
 

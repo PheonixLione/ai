@@ -395,6 +395,14 @@ export async function getUserMemories(userId: number): Promise<Array<{ key: stri
   return result.rows;
 }
 
+export async function deleteUserMemory(userId: number, key: string): Promise<void> {
+  await pool.query(
+    `DELETE FROM user_memories WHERE user_id = $1 AND key = $2`,
+    [userId, key.toLowerCase().trim()]
+  );
+  logger.info({ userId, key }, "User memory deleted");
+}
+
 export async function saveSessionSummary(userId: number, summary: string): Promise<void> {
   await pool.query(
     `INSERT INTO session_summaries (user_id, summary) VALUES ($1, $2)`,

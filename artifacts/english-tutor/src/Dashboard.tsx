@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { StreakWidget } from "./components/StreakWidget";
 import { ActivityHeatmap } from "./components/ActivityHeatmap";
 
@@ -284,11 +284,254 @@ function MistakeBar({ label, count, max }: { label: string; count: number; max: 
   );
 }
 
+type MemoryEntry = { key: string; value: string };
+type SummaryEntry = { id: number; summary: string; created_at: string };
+
+function MemoryTab({ token }: { token: string }) {
+  const apiBase = getApiBase();
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [summaries, setSummaries] = useState<SummaryEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState("");
+  const [expandedSummaryId, setExpandedSummaryId] = useState<number | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [confirmDeleteSummaryId, setConfirmDeleteSummaryId] = useState<number | null>(null);
+
+  const authHeaders = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+  const refresh = useCallback(() => {
+    setLoading(true);
+    setFetchError(null);
+    Promise.all([
+      fetch(`${apiBase}/api/memories`, { headers: authHeaders }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ memories: MemoryEntry[] }>; }),
+      fetch(`${apiBase}/api/memories/summaries`, { headers: authHeaders }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ summaries: SummaryEntry[] }>; }),
+    ]).then(([m, s]) => {
+      setMemories(m.memories ?? []);
+      setSummaries(s.summaries ?? []);
+      setLoading(false);
+    }).catch((err: unknown) => {
+      setFetchError(err instanceof Error ? err.message : "Failed to load memory");
+      setLoading(false);
+    });
+  }, [apiBase, token]);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  async function handleSaveEdit(key: string) {
+    setActionError(null);
+    const res = await fetch(`${apiBase}/api/memories/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ value: editValue }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({})) as Record<string, unknown>;
+      setActionError((body.error as string) ?? `Failed to save (HTTP ${res.status})`);
+      return;
+    }
+    setEditingKey(null);
+    refresh();
+  }
+
+  async function handleDeleteMemory(key: string) {
+    setActionError(null);
+    const res = await fetch(`${apiBase}/api/memories/${encodeURIComponent(key)}`, { method: "DELETE", headers: authHeaders });
+    if (!res.ok) {
+      setActionError(`Failed to delete memory (HTTP ${res.status})`);
+      return;
+    }
+    setConfirmDeleteKey(null);
+    refresh();
+  }
+
+  async function handleDeleteSummary(id: number) {
+    setActionError(null);
+    const res = await fetch(`${apiBase}/api/memories/summaries/${id}`, { method: "DELETE", headers: authHeaders });
+    if (!res.ok) {
+      setActionError(`Failed to delete summary (HTTP ${res.status})`);
+      return;
+    }
+    setConfirmDeleteSummaryId(null);
+    refresh();
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-white/60 uppercase tracking-wider">Memory</h2>
+        <button
+          onClick={refresh}
+          className="text-xs text-indigo-300/70 hover:text-indigo-200 transition-colors flex items-center gap-1"
+        >
+          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          Refresh
+        </button>
+      </div>
+
+      {loading && (
+        <div className="flex items-center justify-center gap-2 py-8 text-indigo-300/50 text-sm">
+          <div className="w-4 h-4 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
+          Loading memory...
+        </div>
+      )}
+
+      {fetchError && (
+        <div className="bg-red-500/10 border border-red-500/25 rounded-xl px-4 py-3 text-red-300 text-sm">
+          Could not load memory: {fetchError}
+        </div>
+      )}
+
+      {actionError && (
+        <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl px-4 py-3 text-amber-300 text-sm flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="text-amber-300/60 hover:text-amber-200 text-xs">Dismiss</button>
+        </div>
+      )}
+
+      {!loading && !fetchError && (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-white">What Aria Remembers</h3>
+            {memories.length === 0 ? (
+              <p className="text-sm text-white/40 text-center py-4">No memories saved yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {memories.map((m) => (
+                  <div key={m.key} className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-indigo-300 capitalize">{m.key.replace(/_/g, " ")}</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => { setEditingKey(m.key); setEditValue(m.value); }}
+                          className="text-xs text-white/40 hover:text-indigo-300 transition-colors px-2 py-0.5 rounded-md hover:bg-indigo-500/10"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteKey(m.key)}
+                          className="text-xs text-white/40 hover:text-red-400 transition-colors px-2 py-0.5 rounded-md hover:bg-red-500/10"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                    {editingKey === m.key ? (
+                      <div className="flex gap-2">
+                        <input
+                          className="flex-1 bg-black/20 border border-white/10 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          value={editValue}
+                          onChange={(e) => setEditValue(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Enter") handleSaveEdit(m.key); if (e.key === "Escape") setEditingKey(null); }}
+                          autoFocus
+                        />
+                        <button
+                          onClick={() => handleSaveEdit(m.key)}
+                          className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg transition-colors"
+                        >
+                          Save
+                        </button>
+                        <button
+                          onClick={() => setEditingKey(null)}
+                          className="text-xs text-white/50 hover:text-white px-2 py-1.5 rounded-lg transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-white/70">{m.value}</p>
+                    )}
+                    {confirmDeleteKey === m.key && (
+                      <div className="flex items-center gap-2 pt-1 border-t border-white/10">
+                        <span className="text-xs text-white/50 flex-1">Remove this memory?</span>
+                        <button
+                          onClick={() => handleDeleteMemory(m.key)}
+                          className="text-xs bg-red-600/80 hover:bg-red-500 text-white px-2 py-1 rounded-md transition-colors"
+                        >
+                          Remove
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="text-xs text-white/40 hover:text-white px-2 py-1 rounded-md transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-white">Session History</h3>
+            {summaries.length === 0 ? (
+              <p className="text-sm text-white/40 text-center py-4">No session summaries yet.</p>
+            ) : (
+              <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
+                {summaries.map((s) => (
+                  <div key={s.id} className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        onClick={() => setExpandedSummaryId(expandedSummaryId === s.id ? null : s.id)}
+                        className="flex items-center gap-2 text-left flex-1 min-w-0"
+                      >
+                        <svg
+                          className={`w-3.5 h-3.5 text-indigo-300/60 shrink-0 transition-transform ${expandedSummaryId === s.id ? "rotate-90" : ""}`}
+                          fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                        </svg>
+                        <span className="text-xs text-indigo-300/70">{formatDate(s.created_at)}</span>
+                      </button>
+                      <button
+                        onClick={() => setConfirmDeleteSummaryId(s.id)}
+                        className="text-xs text-white/30 hover:text-red-400 transition-colors px-2 py-0.5 rounded-md hover:bg-red-500/10 shrink-0"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                    {expandedSummaryId === s.id && (
+                      <p className="text-sm text-white/70 leading-relaxed pl-5">{s.summary}</p>
+                    )}
+                    {confirmDeleteSummaryId === s.id && (
+                      <div className="flex items-center gap-2 pt-1 border-t border-white/10">
+                        <span className="text-xs text-white/50 flex-1">Delete this summary?</span>
+                        <button
+                          onClick={() => handleDeleteSummary(s.id)}
+                          className="text-xs bg-red-600/80 hover:bg-red-500 text-white px-2 py-1 rounded-md transition-colors"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteSummaryId(null)}
+                          className="text-xs text-white/40 hover:text-white px-2 py-1 rounded-md transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Dashboard({ token, onBack }: { token: string; onBack: () => void }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "sessions" | "mistakes">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "sessions" | "mistakes" | "memory">("overview");
 
   useEffect(() => {
     let cancelled = false;
@@ -391,7 +634,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
             </div>
 
             <div className="flex rounded-xl bg-black/20 p-1 gap-1">
-              {(["overview", "sessions", "mistakes"] as const).map((tab) => (
+              {(["overview", "sessions", "mistakes", "memory"] as const).map((tab) => (
                 <button
                   key={tab}
                   onClick={() => setActiveTab(tab)}
@@ -401,7 +644,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                       : "text-white/50 hover:text-white/80"
                   }`}
                 >
-                  {tab === "overview" ? "Overview" : tab === "sessions" ? "Sessions" : "Mistakes"}
+                  {tab === "overview" ? "Overview" : tab === "sessions" ? "Sessions" : tab === "mistakes" ? "Mistakes" : "Memory"}
                 </button>
               ))}
             </div>
@@ -562,6 +805,10 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                   </>
                 )}
               </div>
+            )}
+
+            {activeTab === "memory" && (
+              <MemoryTab token={token} />
             )}
           </>
         )}
