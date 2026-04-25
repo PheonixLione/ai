@@ -420,6 +420,10 @@ export default function App() {
         if (activeSourcesRef.current.size === 0 && turnCompleteReceivedRef.current) {
           turnCompleteReceivedRef.current = false;
           isAiSpeakingRef.current = false;
+          // Keep AudioContext alive for mic capture after AI stops speaking
+          if (audioCtxRef.current?.state === "suspended") {
+            audioCtxRef.current.resume().catch(() => {});
+          }
           if (isMicActiveRef.current) {
             setSessionState("listening");
             setStatusText("Speak naturally — pause when done");
@@ -544,6 +548,10 @@ export default function App() {
         enqueueAiAudio(msg.data as string, msg.mimeType as string | undefined);
       } else if (type === "turnComplete") {
         setCorrectionPrompt(null);
+        // Ensure AudioContext is running so the mic analyser works immediately
+        if (audioCtxRef.current?.state === "suspended") {
+          audioCtxRef.current.resume().catch(() => {});
+        }
         if (activeSourcesRef.current.size === 0) {
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
@@ -694,7 +702,7 @@ export default function App() {
 
       let isSpeaking = false;
       let silenceFrames = 0;
-      const SPEECH_THRESHOLD = 0.015;
+      const SPEECH_THRESHOLD = 0.008;
       const SILENCE_FRAMES_END = 15; // ~750ms at 50ms/frame
 
       processor.onaudioprocess = (e) => {
@@ -744,6 +752,11 @@ export default function App() {
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
 
       const updateVolume = () => {
+        // Chrome auto-suspends AudioContext when audio output goes idle.
+        // Resume it every frame so the analyser and onaudioprocess keep working.
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
         analyser.getByteFrequencyData(dataArray);
         const avg = dataArray.reduce((sum, v) => sum + v, 0) / dataArray.length;
         const normalized = Math.min(1, avg / 80);
