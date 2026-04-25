@@ -34,7 +34,7 @@ router.get("/dashboard", async (req, res) => {
   }
 
   try {
-    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, latestFluencyScore, fluencyHistory] = await Promise.all([
+    const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, streakResult, weekActivityResult, latestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
       pool.query<{ id: number; summary: string; created_at: string }>(
         `SELECT id, summary, created_at FROM session_summaries
          WHERE user_id = $1 ORDER BY created_at DESC`,
@@ -69,6 +69,10 @@ router.get("/dashboard", async (req, res) => {
       ),
       getLatestFluencyScore(userId),
       getFluencyHistory(userId),
+      pool.query<{ total_sessions: string }>(
+        `SELECT COUNT(*) AS total_sessions FROM session_logs WHERE user_id = $1`,
+        [userId]
+      ),
     ]);
 
     const sessions = sessionsResult.rows;
@@ -79,6 +83,7 @@ router.get("/dashboard", async (req, res) => {
     const recentErrors = recentErrorsResult.rows;
     const totalCorrections = parseInt(totalsResult.rows[0]?.total_corrections ?? "0", 10);
 
+    const totalSessions = parseInt(sessionLogsCountResult.rows[0]?.total_sessions ?? "0", 10);
     const recentSummary = sessions[0]?.summary ?? null;
     const currentStreak = streakResult.rows[0]?.current_streak ?? 0;
     const longestStreak = streakResult.rows[0]?.longest_streak ?? 0;
@@ -92,10 +97,10 @@ router.get("/dashboard", async (req, res) => {
       return practicedDates.has(dateStr);
     });
 
-    logger.info({ userId, sessions: sessions.length, totalCorrections, currentStreak, latestFluencyScore }, "Dashboard data fetched");
+    logger.info({ userId, totalSessions, totalCorrections, currentStreak, latestFluencyScore }, "Dashboard data fetched");
 
     res.json({
-      totalSessions: sessions.length,
+      totalSessions,
       totalCorrections,
       sessions,
       topMistakes,
