@@ -293,6 +293,28 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
     // empty activity window (activityStart + activityEnd with no audio) with a 1007 error.
     let audioChunksSentThisTurn = 0;
 
+    // Dual-path VAD: the browser sends clean (un-amplified) Int16 PCM. Before feeding
+    // each chunk to Silero we create an amplified copy (VAD_AMPLIFY_GAIN ×) so the model
+    // sees signal in its expected 0.1–0.5 range even when the browser mic is quiet.
+    // When speech is confirmed we forward the ORIGINAL (un-amplified) chunk to Gemini,
+    // keeping Gemini's audio clean. geminiPendingRaw mirrors vadPendingRaw 1-to-1 but
+    // holds the originals; it is cleared on discard / flush / activityEnd just like
+    // vadChunkState.vadPendingRaw.
+    const VAD_AMPLIFY_GAIN = 15;
+    let geminiPendingRaw: Buffer[] = [];
+
+    /** Return a new Buffer with every Int16 LE sample multiplied by `gain` and clamped. */
+    function amplifyForVad(raw: Buffer, gain: number): Buffer {
+      const out = Buffer.allocUnsafe(raw.length);
+      const samples = Math.floor(raw.length / 2);
+      for (let i = 0; i < samples; i++) {
+        const s = raw.readInt16LE(i * 2);
+        const boosted = Math.max(-32768, Math.min(32767, Math.round(s * gain)));
+        out.writeInt16LE(boosted, i * 2);
+      }
+      return out;
+    }
+
     // Rolling event trail — last 30 state transitions for 1007 post-mortem diagnosis
     const EVENT_TRAIL_SIZE = 30;
     const eventTrail: Array<{ ts: number; event: string; state: Record<string, unknown> }> = [];
@@ -394,8 +416,14 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
       // ---------------------------------------------------------------------------
       if (vadSession) {
         try {
+          // Dual-path VAD:
+          //   forVad    — amplified copy, fed into Silero so it sees expected signal levels
+          //   forGemini — original `raw`, queued until speech is confirmed then sent clean
+          const forVad = amplifyForVad(raw, VAD_AMPLIFY_GAIN);
+          geminiPendingRaw.push(raw); // mirror original alongside vadPendingRaw
+
           const vadAction = await processVadChunk(
-            raw,
+            forVad,
             vadChunkState,
             // Cast: ort.InferenceSession is a strict superset of VadSessionLike;
             // the cast lets the function stay dependency-free of onnxruntime-node.
@@ -414,41 +442,48 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           // may have changed while awaiting — e.g. Gemini may have started speaking.
           if (!geminiSession || turnInterrupted || !inActivityWindow || aiSpeaking) {
             vadChunkState.vadPendingRaw = [];
+            geminiPendingRaw = [];
             return;
           }
 
           if (vadAction.kind === "buffering") {
             // Accumulated samples still < 512: no window scored yet.
-            logger.debug({ bytes: raw.length, vadRingLen: vadChunkState.vadRingLen, pending: vadChunkState.vadPendingRaw.length }, "VAD: buffering (< 1 window accumulated)");
+            logger.debug({ bytes: raw.length, vadRingLen: vadChunkState.vadRingLen, pending: geminiPendingRaw.length }, "VAD: buffering (< 1 window accumulated)");
             return;
           } else if (vadAction.kind === "discard") {
             logger.debug({ bytes: raw.length }, "VAD: non-speech — pending queue discarded");
+            geminiPendingRaw = []; // discard originals too
             return;
           } else {
-            // kind === "flush": at least one window confirmed speech
-            logger.debug({ pending: vadAction.chunks.length }, "VAD: speech confirmed — flushing pending queue");
-            for (const pendingChunk of vadAction.chunks) {
-              geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
+            // kind === "flush": at least one window confirmed speech.
+            // Send the ORIGINAL (un-amplified) chunks from geminiPendingRaw so Gemini
+            // receives clean audio — vadAction.chunks holds the amplified copies.
+            logger.debug({ pending: geminiPendingRaw.length }, "VAD: speech confirmed — flushing pending queue (original audio)");
+            for (const originalChunk of geminiPendingRaw) {
+              geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: originalChunk.toString("base64") } });
               audioChunksSentThisTurn++;
             }
+            geminiPendingRaw = [];
             return; // Already sent; skip the unconditional send below.
           }
         } catch (err) {
           // If VAD inference throws for any reason (e.g. unexpected tensor shape),
           // log a warning and flush all pending raw audio (including the current chunk)
           // so that a VAD failure never silences the user.
-          logger.warn({ err, bytes: raw.length, pending: vadChunkState.vadPendingRaw.length }, "VAD inference error — flushing pending queue as fallback");
+          logger.warn({ err, bytes: raw.length, pending: geminiPendingRaw.length }, "VAD inference error — flushing pending queue as fallback");
           // Notify the browser so it can surface a non-blocking "mic issue" warning.
           if (clientWs.readyState === clientWs.OPEN) {
             clientWs.send(JSON.stringify({ type: "vad_error" }));
           }
+          // On error: fall back to sending originals from geminiPendingRaw (not amplified)
           if (geminiSession && !turnInterrupted && inActivityWindow && !aiSpeaking) {
-            for (const pendingChunk of vadChunkState.vadPendingRaw) {
-              geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: pendingChunk.toString("base64") } });
+            for (const originalChunk of geminiPendingRaw) {
+              geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: originalChunk.toString("base64") } });
               audioChunksSentThisTurn++;
             }
           }
           vadChunkState.vadPendingRaw = [];
+          geminiPendingRaw = [];
           return; // Pending queue already flushed (or discarded); skip the send below.
         }
       }
@@ -899,6 +934,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           inActivityWindow = true;
           activitySignalSent = true;
           audioChunksSentThisTurn = 0;
+          geminiPendingRaw = [];
           logger.info({ ts: Date.now(), event: "activityStart", before: { inActivityWindow: beforeInActivity, activitySignalSent: false }, after: { inActivityWindow: true, activitySignalSent: true } }, "state: activityStart");
           clearInterrupted("activityStart");
           trailPush("activityStart");
@@ -923,6 +959,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           // Clear any VAD-pending chunks that never completed a window — prevents
           // leftover audio from a discarded turn bleeding into the next activity window.
           vadChunkState.vadPendingRaw = [];
+          geminiPendingRaw = [];
           inActivityWindow = false;
           activitySignalSent = false;
           // Guard: if VAD discarded all audio this turn, Gemini never received any

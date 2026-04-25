@@ -630,7 +630,7 @@ export default function App() {
       setStatusText("Connecting...");
 
       const audioConstraints: MediaTrackConstraints = {
-        noiseSuppression: false,
+        noiseSuppression: true,
         echoCancellation: true,
         autoGainControl: false,
         channelCount: 1,
@@ -736,12 +736,6 @@ export default function App() {
       let rmsUpdateCounter = 0;
       const SPEECH_THRESHOLD = 0.008;
       const SILENCE_FRAMES_END = 30; // ~1500ms at ~50ms/frame
-      // Gain applied to the downsampled float32 audio before Int16 conversion and
-      // before sending to the server (where Silero VAD sees it). Without this,
-      // browser audio constraints + iframe sandboxing attenuate the signal to ~0.005
-      // amplitude — far below Silero's expected speech range of 0.1–0.5.
-      // 10× boost brings 0.008 RMS into ~0.08, which Silero can classify as speech.
-      const PRE_VAD_GAIN = 10;
 
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
@@ -790,7 +784,7 @@ export default function App() {
         const downsampled = downsampleBuffer(input, audioCtx.sampleRate, 16000);
         const int16Data = new Int16Array(downsampled.length);
         for (let i = 0; i < downsampled.length; i++) {
-          const s = Math.max(-1, Math.min(1, downsampled[i] * PRE_VAD_GAIN));
+          const s = Math.max(-1, Math.min(1, downsampled[i]));
           int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
         }
         wsRef.current.send(int16Data.buffer);
