@@ -74,6 +74,11 @@ export async function initDb(): Promise<void> {
     ON session_logs (user_id, created_at)
   `);
 
+  await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS initial_level INTEGER
+  `);
+
   logger.info("DB tables ready");
 }
 
@@ -203,4 +208,20 @@ export async function updateUserStreak(userId: number): Promise<void> {
     [newStreak, newLongest, today, userId]
   );
   logger.info({ userId, newStreak, newLongest }, "User streak updated");
+}
+
+export async function saveInitialLevel(userId: number, level: number): Promise<void> {
+  await pool.query(
+    `UPDATE users SET initial_level = $1 WHERE id = $2`,
+    [level, userId]
+  );
+  logger.info({ userId, level }, "Initial fluency level saved");
+}
+
+export async function getSessionSummaryCount(userId: number): Promise<number> {
+  const result = await pool.query<{ count: string }>(
+    `SELECT COUNT(*) AS count FROM session_summaries WHERE user_id = $1`,
+    [userId]
+  );
+  return parseInt(result.rows[0]?.count ?? "0", 10);
 }

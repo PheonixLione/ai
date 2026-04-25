@@ -3,7 +3,7 @@ import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
 import jwt from "jsonwebtoken";
 import { logger } from "./lib/logger";
-import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore } from "./db";
+import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel } from "./db";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
 
@@ -48,6 +48,35 @@ INTERESTS & MEMORY:
 - Whenever you learn something personal about the user (hobbies, job, city, goals, favourite topics), call save_user_memory immediately to persist it.
 - On future sessions, use what you know: "Last time you mentioned you like football — are you watching any matches?"
 - Reference their interests naturally to make examples relevant and to personalise roleplay scenarios.
+`.trim();
+
+const ONBOARDING_SYSTEM_PROMPT = `
+You are Coach Aria, a warm, friendly English coach conducting a short fluency assessment.
+Your goal is to assess the user's current English level so you can personalise their learning journey.
+
+ASSESSMENT PROTOCOL — follow this exactly, in order:
+1. Greet the user warmly and briefly explain what you are doing. For example: "Hi! I'm Coach Aria, your personal English coach. Before we start our lessons, I'd love to hear a little about you — it helps me find the perfect starting point. Ready? Let's go!"
+2. Ask the FIRST question: "Tell me about yourself."
+3. Wait for the user's response. Listen carefully. Do NOT correct any grammar. Do NOT comment on mistakes. Just acknowledge briefly and continue.
+4. Ask the SECOND question: "What do you do every day?"
+5. Wait for the user's response. Listen carefully. Do NOT correct any grammar.
+6. Ask the THIRD question: "What is your goal for learning English?"
+7. Wait for the user's response. Listen carefully.
+8. After the user answers the third question, say a brief warm closing such as "Wonderful, thank you! That tells me a lot about you." Then IMMEDIATELY call the complete_assessment tool — do not ask any more questions.
+
+SCORING GUIDE (assess based on vocabulary range, grammar accuracy, and sentence complexity across all three answers):
+- 1–2: Communicates with only single words or memorised phrases; very limited.
+- 3–4: Short simple sentences, frequent grammar errors, small vocabulary.
+- 5–6: Gets ideas across clearly but with noticeable errors; limited variety.
+- 7–8: Mostly fluent, complex sentences, minor errors, good vocabulary.
+- 9–10: Near-native fluency, wide vocabulary, rare or no errors.
+
+STRICT RULES:
+- Ask EXACTLY 3 questions — no more, no fewer.
+- Do NOT correct grammar at any point.
+- Do NOT log grammar errors.
+- Do NOT save session summaries.
+- Do NOT deviate from the three specified questions.
 `.trim();
 
 const SCENARIO_ROLES: Record<string, string> = {
@@ -105,6 +134,10 @@ function buildSystemInstruction(
   summaries: string[] = [],
   fluencyScore: number | null = null
 ): string {
+  if (scenario === "onboarding") {
+    return ONBOARDING_SYSTEM_PROMPT;
+  }
+
   const scenarioBlock = SCENARIO_ROLES[scenario ?? ""] ?? SCENARIO_ROLES["casual_chat"];
 
   let memoryBlock = "";
@@ -165,6 +198,7 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
       return;
     }
 
+    const isOnboarding = scenario === "onboarding";
     const sessionId = randomBytes(8).toString("hex");
     let geminiWs: NodeWS | null = null;
     // True once setupComplete has been received — nothing is forwarded to Gemini before this
@@ -268,50 +302,72 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
             },
             tools: [
               {
-                functionDeclarations: [
-                  {
-                    name: "log_grammar_error",
-                    description: "Record a grammar mistake made by the user during the session.",
-                    parameters: {
-                      type: "OBJECT",
-                      properties: {
-                        original_text: {
-                          type: "STRING",
-                          description: "The incorrect sentence or phrase as the user said it.",
-                        },
-                        corrected_text: {
-                          type: "STRING",
-                          description: "The grammatically correct version of the sentence.",
-                        },
-                        mistake_type: {
-                          type: "STRING",
-                          description: "Category of the error, e.g. 'subject-verb agreement', 'tense', 'article', 'preposition'.",
-                        },
-                      },
-                      required: ["original_text", "corrected_text", "mistake_type"],
-                    },
-                  },
-                  {
-                    name: "save_user_memory",
-                    description:
-                      "Save a personal fact about the user to remember across future sessions. " +
-                      "Call this whenever you learn the user's name, hobby, job, native language, English goal, or any important detail.",
-                    parameters: {
-                      type: "OBJECT",
-                      properties: {
-                        key: {
-                          type: "STRING",
-                          description: "Short label for the fact, e.g. 'name', 'hobby', 'job', 'native_language', 'english_goal'.",
-                        },
-                        value: {
-                          type: "STRING",
-                          description: "The actual fact to remember, e.g. 'Raj', 'cricket', 'software engineer'.",
+                functionDeclarations: isOnboarding
+                  ? [
+                      {
+                        name: "complete_assessment",
+                        description:
+                          "Call this after the user has answered all 3 assessment questions to report the assessed fluency level and a short encouraging message.",
+                        parameters: {
+                          type: "OBJECT",
+                          properties: {
+                            level: {
+                              type: "NUMBER",
+                              description: "Integer fluency score from 1 (beginner) to 10 (near-native).",
+                            },
+                            message: {
+                              type: "STRING",
+                              description: "A short, warm, encouraging sentence to show the user on their result screen.",
+                            },
+                          },
+                          required: ["level", "message"],
                         },
                       },
-                      required: ["key", "value"],
-                    },
-                  },
-                ],
+                    ]
+                  : [
+                      {
+                        name: "log_grammar_error",
+                        description: "Record a grammar mistake made by the user during the session.",
+                        parameters: {
+                          type: "OBJECT",
+                          properties: {
+                            original_text: {
+                              type: "STRING",
+                              description: "The incorrect sentence or phrase as the user said it.",
+                            },
+                            corrected_text: {
+                              type: "STRING",
+                              description: "The grammatically correct version of the sentence.",
+                            },
+                            mistake_type: {
+                              type: "STRING",
+                              description: "Category of the error, e.g. 'subject-verb agreement', 'tense', 'article', 'preposition'.",
+                            },
+                          },
+                          required: ["original_text", "corrected_text", "mistake_type"],
+                        },
+                      },
+                      {
+                        name: "save_user_memory",
+                        description:
+                          "Save a personal fact about the user to remember across future sessions. " +
+                          "Call this whenever you learn the user's name, hobby, job, native language, English goal, or any important detail.",
+                        parameters: {
+                          type: "OBJECT",
+                          properties: {
+                            key: {
+                              type: "STRING",
+                              description: "Short label for the fact, e.g. 'name', 'hobby', 'job', 'native_language', 'english_goal'.",
+                            },
+                            value: {
+                              type: "STRING",
+                              description: "The actual fact to remember, e.g. 'Raj', 'cricket', 'software engineer'.",
+                            },
+                          },
+                          required: ["key", "value"],
+                        },
+                      },
+                    ],
               },
             ],
           },
@@ -490,6 +546,31 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
                   });
                 }
               }
+
+              if (name === "complete_assessment" && args && userId) {
+                const level = Math.round(Number(args.level ?? 5));
+                const message = args.message ?? "Great job! You're on your way!";
+                try {
+                  await saveInitialLevel(userId, Math.max(1, Math.min(10, level)));
+                  if (clientWs.readyState === NodeWS.OPEN) {
+                    clientWs.send(JSON.stringify({
+                      type: "assessment_complete",
+                      level: Math.max(1, Math.min(10, level)),
+                      message,
+                    }));
+                  }
+                  functionResponses.push({
+                    id: callId,
+                    response: { output: "success" },
+                  });
+                } catch (err) {
+                  logger.error({ err }, "Failed to save initial level from assessment");
+                  functionResponses.push({
+                    id: callId,
+                    response: { output: "error", message: String(err) },
+                  });
+                }
+              }
             }
 
             // Send function responses back so Gemini can continue the conversation
@@ -596,7 +677,8 @@ export function attachGeminiLiveRelay(httpServer: Server): void {
         }
       }
       // Auto-summarise: if facts were saved this session, record a human-readable summary
-      if (userId && sessionMemoriesSaved.length > 0) {
+      // Skip for onboarding sessions — they are not regular practice sessions
+      if (!isOnboarding && userId && sessionMemoriesSaved.length > 0) {
         try {
           const date = new Date().toISOString().split("T")[0];
           const facts = sessionMemoriesSaved.map((m) => `${m.key}: ${m.value}`).join(", ");

@@ -252,13 +252,17 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string) => v
 // ──────────────────────────────────────────────────────────
 // Main app
 // ──────────────────────────────────────────────────────────
+type OnboardingStep = "welcome" | "assessment" | "result";
+
 export default function App() {
-  const [screen, setScreen] = useState<"auth" | "app" | "dashboard">(() => {
+  const [screen, setScreen] = useState<"auth" | "app" | "dashboard" | "onboarding">(() => {
     const t = localStorage.getItem("auth_token");
     return t ? "app" : "auth";
   });
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("auth_token"));
   const [authUsername, setAuthUsername] = useState<string | null>(() => localStorage.getItem("auth_username"));
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>("welcome");
+  const [assessmentResult, setAssessmentResult] = useState<{ level: number; message: string } | null>(null);
 
   const [sessionState, setSessionState] = useState<SessionState>("idle");
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
@@ -322,11 +326,33 @@ export default function App() {
     lastActivityEndMs: number | null;
   }>({ pauseMs: [], wordCounts: [], longWordCounts: [], lastActivityEndMs: null });
 
-  const handleAuth = useCallback((newToken: string, username: string) => {
+  const checkOnboardingStatus = useCallback(async (authToken: string) => {
+    try {
+      const res = await fetch(`${getApiBase()}/api/onboarding-status`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { needsOnboarding: boolean };
+        if (data.needsOnboarding) {
+          setOnboardingStep("welcome");
+          setScreen("onboarding");
+        } else {
+          setScreen("app");
+        }
+      } else {
+        setScreen("app");
+      }
+    } catch {
+      setScreen("app");
+    }
+  }, []);
+
+  const handleAuth = useCallback(async (newToken: string, username: string) => {
     setToken(newToken);
     setAuthUsername(username);
-    setScreen("app");
-  }, []);
+    await checkOnboardingStatus(newToken);
+    await fetchStreakData(newToken);
+  }, [checkOnboardingStatus, fetchStreakData]);
 
   const handleLogout = useCallback(() => {
     const storedUserId = localStorage.getItem("auth_user_id");
@@ -341,6 +367,8 @@ export default function App() {
     setCorrections([]);
     setShowMobileFeedback(false);
     setSessionState("idle");
+    setOnboardingStep("welcome");
+    setAssessmentResult(null);
   }, []);
 
   const stopAiAudio = useCallback(() => {
@@ -522,6 +550,12 @@ export default function App() {
         if (sessionToken && storedUserId) {
           localStorage.setItem(`session_token_uid_${storedUserId}`, sessionToken);
         }
+      } else if (type === "assessment_complete") {
+        const level = msg.level as number;
+        const message = msg.message as string;
+        stopSession();
+        setAssessmentResult({ level, message });
+        setOnboardingStep("result");
       } else if (type === "error") {
         stopSession({ message: `Error: ${msg.message as string}` });
       }
@@ -529,7 +563,7 @@ export default function App() {
     [enqueueAiAudio, stopSession, fluencySignalsRef]
   );
 
-  const startSession = useCallback(async () => {
+  const startSession = useCallback(async (scenarioOverride?: string) => {
     if (!token) return;
     try {
       fluencySignalsRef.current = { pauseMs: [], wordCounts: [], longWordCounts: [], lastActivityEndMs: null };
@@ -578,7 +612,7 @@ export default function App() {
       processor.connect(silentGain);
       silentGain.connect(audioCtx.destination);
 
-      const ws = new WebSocket(getWsUrl(selectedScenario ?? "casual_chat", token));
+      const ws = new WebSocket(getWsUrl(scenarioOverride ?? selectedScenario ?? "casual_chat", token));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
 
@@ -694,6 +728,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Check onboarding status on initial load when already authenticated
+  useEffect(() => {
+    const storedToken = localStorage.getItem("auth_token");
+    if (storedToken && screen === "app") {
+      checkOnboardingStatus(storedToken);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     if (token && screen === "app") {
       fetchStreakData(token);
@@ -731,6 +774,229 @@ export default function App() {
   // ── Dashboard screen ──
   if (screen === "dashboard") {
     return <Dashboard token={token!} onBack={() => setScreen("app")} />;
+  }
+
+  // ── Onboarding: Welcome ──
+  if (screen === "onboarding" && onboardingStep === "welcome") {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
+        <div className="absolute inset-0 pointer-events-none">
+          <div className="absolute top-1/4 left-1/3 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
+          <div className="absolute bottom-1/4 right-1/3 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
+        </div>
+
+        <div className="relative z-10 w-full max-w-md text-center space-y-8">
+          <div className="space-y-4">
+            <div className="mx-auto w-24 h-24 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-2xl shadow-indigo-900/60">
+              <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+              </svg>
+            </div>
+            <div>
+              <p className="text-indigo-400 text-sm font-medium uppercase tracking-widest mb-2">Meet your coach</p>
+              <h1 className="text-4xl font-bold text-white tracking-tight">Coach Aria</h1>
+              <p className="text-indigo-300/80 text-lg mt-2">Your personal AI English tutor</p>
+            </div>
+          </div>
+
+          <div className="bg-white/5 border border-white/10 rounded-2xl p-6 backdrop-blur-sm text-left space-y-4">
+            <p className="text-white/80 text-sm leading-relaxed">
+              Before we start, Aria will ask you <strong className="text-white">3 short questions</strong> to understand your current level. This takes about 2 minutes.
+            </p>
+            <ul className="space-y-2.5">
+              {[
+                "Tell me about yourself",
+                "What do you do every day?",
+                "What is your goal for learning English?",
+              ].map((q, i) => (
+                <li key={i} className="flex items-center gap-3">
+                  <span className="w-6 h-6 rounded-full bg-indigo-500/25 border border-indigo-400/40 text-indigo-300 text-xs font-bold flex items-center justify-center shrink-0">
+                    {i + 1}
+                  </span>
+                  <span className="text-white/70 text-sm">"{q}"</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-white/40 text-xs">
+              Aria will assess your fluency and personalise your learning path.
+            </p>
+          </div>
+
+          <button
+            onClick={() => {
+              setOnboardingStep("assessment");
+              startSession("onboarding");
+            }}
+            className="w-full py-4 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900"
+          >
+            Start Assessment
+          </button>
+
+          <button
+            onClick={handleLogout}
+            className="text-white/30 hover:text-white/60 text-xs transition-colors"
+          >
+            Log out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Onboarding: Assessment ──
+  if (screen === "onboarding" && onboardingStep === "assessment") {
+    const assessmentPulse = sessionState === "ai-speaking" ? 1.15 : 1 + micVolume * 0.35;
+    const assessmentActive = sessionState !== "idle" && sessionState !== "error";
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
+        <div className="absolute inset-0 pointer-events-none">
+          <div className="absolute top-1/4 left-1/3 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
+          <div className="absolute bottom-1/4 right-1/3 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
+        </div>
+
+        <div className="relative z-10 flex flex-col items-center gap-8 text-center">
+          <div className="space-y-1">
+            <p className="text-indigo-400 text-xs font-medium uppercase tracking-widest">Fluency Assessment</p>
+            <h2 className="text-2xl font-bold text-white">Coach Aria is listening</h2>
+          </div>
+
+          <div className="relative flex items-center justify-center w-48 h-48">
+            {assessmentActive && [0, 1, 2].map((i) => (
+              <div
+                key={i}
+                className="absolute rounded-full border border-indigo-400/30"
+                style={{
+                  width: `${100 + i * 24}px`,
+                  height: `${100 + i * 24}px`,
+                  animation: `ping ${1.2 + i * 0.4}s cubic-bezier(0, 0, 0.2, 1) infinite`,
+                  animationDelay: `${i * 0.2}s`,
+                  opacity: 0.4 - i * 0.1,
+                }}
+              />
+            ))}
+            <div
+              className="relative flex items-center justify-center w-28 h-28"
+              style={{ transform: `scale(${assessmentPulse})`, transition: "transform 0.08s ease-out" }}
+            >
+              <div className={`w-full h-full rounded-full flex items-center justify-center shadow-2xl ${
+                sessionState === "ai-speaking" ? "bg-gradient-to-br from-violet-500 to-indigo-600"
+                : sessionState === "listening" ? "bg-gradient-to-br from-emerald-500 to-teal-600"
+                : sessionState === "connecting" ? "bg-gradient-to-br from-amber-500 to-orange-600"
+                : "bg-gradient-to-br from-slate-600 to-slate-700"
+              }`}>
+                {sessionState === "connecting" && (
+                  <div className="w-8 h-8 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                )}
+                {sessionState === "listening" && (
+                  <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+                  </svg>
+                )}
+                {sessionState === "ai-speaking" && (
+                  <div className="flex gap-1 items-end h-8">
+                    {[0, 1, 2, 3, 4].map((i) => (
+                      <div key={i} className="w-1.5 bg-white rounded-full"
+                        style={{ animation: "wave 1s ease-in-out infinite", animationDelay: `${i * 0.1}s`, height: "100%" }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-indigo-200 text-sm min-h-[1.5rem]">{statusText}</p>
+            {assessmentActive && (
+              <div className="flex gap-1 items-center justify-center h-5">
+                {Array.from({ length: 16 }).map((_, i) => (
+                  <div key={i} className="w-0.5 rounded-full bg-indigo-400"
+                    style={{ height: `${4 + micVolume * 16}px`, opacity: 0.4 + micVolume * 0.6, transition: "height 0.08s ease-out" }}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {sessionState === "ai-speaking" && (
+            <button
+              onClick={interruptAi}
+              className="w-14 h-14 rounded-full bg-rose-600 hover:bg-rose-500 flex items-center justify-center shadow-xl transition-all active:scale-95"
+            >
+              <svg className="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
+              </svg>
+            </button>
+          )}
+
+          <p className="text-white/30 text-xs">
+            {sessionState === "ai-speaking" ? "Tap to interrupt" : sessionState === "listening" ? "Speak naturally — pause when done" : ""}
+          </p>
+        </div>
+        <style>{`
+          @keyframes wave { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
+          @keyframes ping { 0% { transform: scale(1); opacity: 0.4; } 75%, 100% { transform: scale(1.3); opacity: 0; } }
+        `}</style>
+      </div>
+    );
+  }
+
+  // ── Onboarding: Result ──
+  if (screen === "onboarding" && onboardingStep === "result") {
+    const level = assessmentResult?.level ?? 5;
+    const message = assessmentResult?.message ?? "You're ready to start learning!";
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
+        <div className="absolute inset-0 pointer-events-none">
+          <div className="absolute top-1/4 left-1/3 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
+          <div className="absolute bottom-1/4 right-1/3 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
+        </div>
+
+        <div className="relative z-10 w-full max-w-sm text-center space-y-8">
+          <div className="space-y-2">
+            <p className="text-indigo-400 text-sm font-medium uppercase tracking-widest">Assessment Complete</p>
+            <h1 className="text-3xl font-bold text-white">Your Starting Level</h1>
+          </div>
+
+          <div className="relative mx-auto w-40 h-40">
+            <div className="w-full h-full rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 flex flex-col items-center justify-center shadow-2xl shadow-indigo-900/60">
+              <span className="text-6xl font-extrabold text-white leading-none">{level}</span>
+              <span className="text-indigo-200/80 text-base font-medium">/ 10</span>
+            </div>
+            <div className="absolute inset-0 rounded-full border-2 border-indigo-400/30 animate-ping" style={{ animationDuration: "2s" }} />
+          </div>
+
+          <div className="bg-white/5 border border-white/10 rounded-2xl p-5 backdrop-blur-sm">
+            <p className="text-white text-base leading-relaxed">{message}</p>
+          </div>
+
+          <div className="space-y-4">
+            <div className="flex justify-center gap-1">
+              {Array.from({ length: 10 }).map((_, i) => (
+                <div
+                  key={i}
+                  className={`h-2 flex-1 rounded-full transition-all ${i < level ? "bg-indigo-500" : "bg-white/10"}`}
+                />
+              ))}
+            </div>
+            <p className="text-white/40 text-xs">
+              {level <= 3 ? "Beginner" : level <= 5 ? "Elementary" : level <= 7 ? "Intermediate" : level <= 9 ? "Advanced" : "Near-Native"}
+            </p>
+          </div>
+
+          <button
+            onClick={() => {
+              setScreen("app");
+              setOnboardingStep("welcome");
+              setAssessmentResult(null);
+            }}
+            className="w-full py-4 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900"
+          >
+            Start Learning
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const isActive = sessionState !== "idle" && sessionState !== "error";
