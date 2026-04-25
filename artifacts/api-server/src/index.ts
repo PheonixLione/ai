@@ -20,10 +20,6 @@ if (Number.isNaN(port) || port <= 0) {
 
 const httpServer = http.createServer(app);
 
-// Await VAD loading before starting the HTTP server.
-// attachGeminiLiveRelay is async: it loads the Silero VAD model, attaches the
-// WebSocket relay, and only then resolves — so no connection can arrive before
-// vadSession is confirmed (null or ready).
 (async () => {
   try {
     await attachGeminiLiveRelay(httpServer);

@@ -1,32 +1,12 @@
 import { WebSocket as NodeWS, WebSocketServer } from "ws";
 import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
-// onnxruntime-node is the Node.js ONNX runtime used to run the Silero VAD model
-import ort from "onnxruntime-node";
 import jwt from "jsonwebtoken";
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
 import { logger } from "./lib/logger";
-import { processVadChunk, createVadChunkState, type VadChunkState } from "./lib/vad-chunk.js";
 import { logGrammarError, logSession, saveUserMemory, getUserMemories, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
-import { VAD_MODEL_PATH, loadAndVerifyVadSession } from "./vad-bootstrap";
 
 const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
-
-// Default speech-probability threshold for Silero VAD.
-// Overridable via the VAD_THRESHOLD environment variable (must be a number in [0.0, 1.0]).
-// Per-connection overrides are accepted via the `vadThreshold` WebSocket query parameter.
-// Lower values → more sensitive (picks up quiet/noisy speech); higher → stricter (non-speech only).
-const DEFAULT_VAD_THRESHOLD = (() => {
-  const env = parseFloat(process.env["VAD_THRESHOLD"] ?? "");
-  if (!isNaN(env)) return Math.max(0, Math.min(1, env));
-  return 0.5;
-})();
-
-// Module-level ONNX inference session — null until the model loads successfully.
-// If loading fails, VAD is disabled and all audio is forwarded (safe fallback).
-// This is set during attachGeminiLiveRelay() BEFORE the WebSocket server starts,
-// so every connection is guaranteed to see a resolved vadSession (null or loaded).
-let vadSession: ort.InferenceSession | null = null;
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? "" });
 
@@ -208,19 +188,6 @@ function logSend(label: string, payload: unknown): void {
 }
 
 export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
-  // BUG 1 FIX: Await VAD loading BEFORE the WebSocket server starts accepting
-  // connections. Previously this was a fire-and-forget IIFE, which meant any
-  // client that connected before the ONNX model finished loading would see
-  // vadSession = null and fall into the no-VAD path, sending raw audio to Gemini
-  // without an explicit activityStart (since automaticActivityDetection is
-  // disabled), causing a 1007 protocol error.
-  vadSession = await loadAndVerifyVadSession(VAD_MODEL_PATH);
-  if (vadSession) {
-    logger.info("VAD ready — WebSocket server starting");
-  } else {
-    logger.warn("VAD failed — starting without VAD, manual activity signals only");
-  }
-
   const wss = new WebSocketServer({ server: httpServer, path: "/api/ws/gemini-live" });
 
   wss.on("connection", async (clientWs: NodeWS, req: IncomingMessage) => {
@@ -228,20 +195,13 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
     const scenario = reqUrl.searchParams.get("scenario");
     const token = reqUrl.searchParams.get("token");
 
-    // Per-connection VAD threshold — parsed from ?vadThreshold=<float>, clamped to [0.0, 1.0].
-    // Falls back to the server-wide default (env var or 0.5).
-    const vadThresholdParam = parseFloat(reqUrl.searchParams.get("vadThreshold") ?? "");
-    const VAD_THRESHOLD = isNaN(vadThresholdParam)
-      ? DEFAULT_VAD_THRESHOLD
-      : Math.max(0, Math.min(1, vadThresholdParam));
-
     // Verify JWT — reject connection if invalid
     let userId: number | null = null;
     if (token) {
       try {
         const payload = jwt.verify(token, JWT_SECRET) as { userId: number; username: string };
         userId = payload.userId;
-        logger.info({ url: req.url, scenario, userId, vadThreshold: VAD_THRESHOLD }, "Browser client connected");
+        logger.info({ url: req.url, scenario, userId }, "Browser client connected");
       } catch {
         logger.warn("WS connection rejected: invalid JWT");
         clientWs.close(4401, "Unauthorized");
@@ -272,48 +232,8 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
     // Facts saved via save_user_memory this session — used for auto-summary on disconnect
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
 
-    // ---------------------------------------------------------------------------
-    // Silero VAD — per-connection ring-buffer and LSTM state
-    // Each user's audio stream is independent; state is isolated per WebSocket
-    // connection.  The windowing/gating logic lives in lib/vad-chunk.ts so it
-    // can be exercised by unit tests without a live ONNX session.
-    // ---------------------------------------------------------------------------
-    let vadChunkState: VadChunkState = createVadChunkState();
-
-    // Serialisation queue for VAD inference: each chunk's processing is chained onto
-    // this promise so that chunks are always processed in strict arrival order.
-    // This prevents concurrent reads/writes to vadState and avoids out-of-order
-    // audio delivery to Gemini when vadSession.run() is async.
-    let vadQueue: Promise<void> = Promise.resolve();
-
     // Guard: true while activityStart has been forwarded to Gemini and activityEnd has not yet been sent
     let activitySignalSent = false;
-    // Number of audio chunks actually forwarded to Gemini in the current activity window.
-    // Reset to 0 on every activityStart. Used to guard activityEnd — Gemini rejects an
-    // empty activity window (activityStart + activityEnd with no audio) with a 1007 error.
-    let audioChunksSentThisTurn = 0;
-
-    // Dual-path VAD: the browser sends clean (un-amplified) Int16 PCM. Before feeding
-    // each chunk to Silero we create an amplified copy (VAD_AMPLIFY_GAIN ×) so the model
-    // sees signal in its expected 0.1–0.5 range even when the browser mic is quiet.
-    // When speech is confirmed we forward the ORIGINAL (un-amplified) chunk to Gemini,
-    // keeping Gemini's audio clean. geminiPendingRaw mirrors vadPendingRaw 1-to-1 but
-    // holds the originals; it is cleared on discard / flush / activityEnd just like
-    // vadChunkState.vadPendingRaw.
-    const VAD_AMPLIFY_GAIN = 12;
-    let geminiPendingRaw: Buffer[] = [];
-
-    /** Return a new Buffer with every Int16 LE sample multiplied by `gain` and clamped. */
-    function amplifyForVad(raw: Buffer, gain: number): Buffer {
-      const out = Buffer.allocUnsafe(raw.length);
-      const samples = Math.floor(raw.length / 2);
-      for (let i = 0; i < samples; i++) {
-        const s = raw.readInt16LE(i * 2);
-        const boosted = Math.max(-32768, Math.min(32767, Math.round(s * gain)));
-        out.writeInt16LE(boosted, i * 2);
-      }
-      return out;
-    }
 
     // Rolling event trail — last 30 state transitions for 1007 post-mortem diagnosis
     const EVENT_TRAIL_SIZE = 30;
@@ -399,115 +319,10 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
       if (!inActivityWindow) return;
       if (aiSpeaking) return;
 
-      // ---------------------------------------------------------------------------
-      // Silero VAD gating — only forward chunks that contain genuine human speech.
-      // Non-speech audio (background noise, coughs, door knocks, etc.) is dropped
-      // here before it reaches the Gemini Live API, reducing noise and wasted calls.
-      //
-      // The Silero VAD v5 ONNX model requires exactly 512 samples per inference call;
-      // larger or odd-sized inputs trigger internal shape errors. To handle arbitrary
-      // WebSocket chunk sizes we accumulate incoming PCM in a ring buffer (vadRingBuf)
-      // and consume it in fixed 512-sample (VAD_WINDOW) windows.
-      //
-      // Decision rule: a chunk is forwarded to Gemini only if at least one complete
-      // 512-sample window scored >= 0.5 (speech). If all scored windows are below
-      // threshold the chunk is dropped. If the accumulated samples haven't yet reached
-      // 512, they remain in vadRingBuf and will be evaluated once enough audio arrives.
-      // ---------------------------------------------------------------------------
-      if (vadSession) {
-        try {
-          // Dual-path VAD:
-          //   forVad    — amplified copy, fed into Silero so it sees expected signal levels
-          //   forGemini — original `raw`, queued until speech is confirmed then sent clean
-          const forVad = amplifyForVad(raw, VAD_AMPLIFY_GAIN);
-          geminiPendingRaw.push(raw); // mirror original alongside vadPendingRaw
-
-          const vadAction = await processVadChunk(
-            forVad,
-            vadChunkState,
-            // Cast: ort.InferenceSession is a strict superset of VadSessionLike;
-            // the cast lets the function stay dependency-free of onnxruntime-node.
-            vadSession as unknown as Parameters<typeof processVadChunk>[2],
-            ort as unknown as Parameters<typeof processVadChunk>[3],
-            (confidence, threshold, isSpeech) => {
-              logger.debug(
-                { confidence: confidence.toFixed(4), threshold, isSpeech },
-                `VAD window: ${isSpeech ? "SPEECH" : "non-speech"} (score=${confidence.toFixed(4)} vs threshold=${threshold})`
-              );
-            }
-          );
-
-          // Re-check all gating conditions after the async inference calls.
-          // State variables (turnInterrupted, inActivityWindow, geminiSession, aiSpeaking)
-          // may have changed while awaiting — e.g. Gemini may have started speaking.
-          if (!geminiSession || turnInterrupted || !inActivityWindow || aiSpeaking) {
-            vadChunkState.vadPendingRaw = [];
-            geminiPendingRaw = [];
-            return;
-          }
-
-          if (vadAction.kind === "buffering") {
-            // Accumulated samples still < 512: no window scored yet.
-            logger.debug({ bytes: raw.length, vadRingLen: vadChunkState.vadRingLen, pending: geminiPendingRaw.length }, "VAD: buffering (< 1 window accumulated)");
-            return;
-          } else if (vadAction.kind === "discard") {
-            logger.debug({ bytes: raw.length }, "VAD: non-speech — pending queue discarded");
-            geminiPendingRaw = []; // discard originals too
-            return;
-          } else {
-            // kind === "flush": at least one window confirmed speech.
-            // Send the ORIGINAL (un-amplified) chunks from geminiPendingRaw so Gemini
-            // receives clean audio — vadAction.chunks holds the amplified copies.
-            logger.debug({ pending: geminiPendingRaw.length }, "VAD: speech confirmed — flushing pending queue (original audio)");
-            for (const originalChunk of geminiPendingRaw) {
-              geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: originalChunk.toString("base64") } });
-              audioChunksSentThisTurn++;
-            }
-            geminiPendingRaw = [];
-            return; // Already sent; skip the unconditional send below.
-          }
-        } catch (err) {
-          // If VAD inference throws for any reason (e.g. unexpected tensor shape),
-          // log a warning and flush all pending raw audio (including the current chunk)
-          // so that a VAD failure never silences the user.
-          logger.warn({ err, bytes: raw.length, pending: geminiPendingRaw.length }, "VAD inference error — flushing pending queue as fallback");
-          // Notify the browser so it can surface a non-blocking "mic issue" warning.
-          if (clientWs.readyState === clientWs.OPEN) {
-            clientWs.send(JSON.stringify({ type: "vad_error" }));
-          }
-          // On error: fall back to sending originals from geminiPendingRaw (not amplified)
-          if (geminiSession && !turnInterrupted && inActivityWindow && !aiSpeaking) {
-            for (const originalChunk of geminiPendingRaw) {
-              geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: originalChunk.toString("base64") } });
-              audioChunksSentThisTurn++;
-            }
-          }
-          vadChunkState.vadPendingRaw = [];
-          geminiPendingRaw = [];
-          return; // Pending queue already flushed (or discarded); skip the send below.
-        }
-      }
-
-      // BUG 2 FIX: No-VAD path — ensure Gemini always receives activityStart before
-      // the first audio chunk.  With automaticActivityDetection disabled, Gemini
-      // REQUIRES an explicit activityStart; sending audio without one causes a 1007
-      // protocol error.  Normally the client sends activityStart through the JSON
-      // message handler (which sets activitySignalSent = true and forwards it).
-      // This guard is a safety net for the edge case where audio arrives before the
-      // client message has been processed (or VAD was disabled mid-session).
-      if (!activitySignalSent) {
-        activitySignalSent = true;
-        trailPush("no-vad-auto-activityStart");
-        logger.info({ ts: Date.now(), inActivityWindow }, "no-VAD: auto-sending activityStart before first audio chunk");
-        geminiSession.sendRealtimeInput({ activityStart: {} });
-      }
-
-      const ts = Date.now();
-      const bytes = raw.length;
       const base64Audio = raw.toString("base64");
-      logger.debug({ ts, bytes, inActivityWindow, turnInterrupted, sessionReady }, "audio-chunk → Gemini (no-VAD)");
-      geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio } });
-      audioChunksSentThisTurn++;
+      geminiSession.sendRealtimeInput({
+        audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio },
+      });
     }
 
     async function connectToGemini() {
@@ -903,13 +718,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           logger.debug({ buffered: audioBuffer.length }, "Buffering audio — session not ready yet");
           return;
         }
-        // Chain onto the per-connection VAD queue so each chunk is processed in
-        // strict arrival order. This serialises VAD inference and Gemini sends,
-        // preventing LSTM state races and out-of-order audio delivery.
-        // Errors are caught per-link so one failure never stalls the whole queue.
-        vadQueue = vadQueue
-          .then(() => forwardAudioChunk(data))
-          .catch((err) => { logger.warn({ err }, "VAD queue: unexpected error in chunk handler"); });
+        forwardAudioChunk(data).catch((err) => { logger.warn({ err }, "forwardAudioChunk error"); });
       } else {
         let msg: Record<string, unknown>;
         try {
@@ -933,8 +742,6 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           const beforeInActivity = inActivityWindow;
           inActivityWindow = true;
           activitySignalSent = true;
-          audioChunksSentThisTurn = 0;
-          geminiPendingRaw = [];
           logger.info({ ts: Date.now(), event: "activityStart", before: { inActivityWindow: beforeInActivity, activitySignalSent: false }, after: { inActivityWindow: true, activitySignalSent: true } }, "state: activityStart");
           clearInterrupted("activityStart");
           trailPush("activityStart");
@@ -956,25 +763,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
             return;
           }
           const beforeInActivity = inActivityWindow;
-          // Clear any VAD-pending chunks that never completed a window — prevents
-          // leftover audio from a discarded turn bleeding into the next activity window.
-          vadChunkState.vadPendingRaw = [];
-          geminiPendingRaw = [];
           inActivityWindow = false;
-          // Guard: only skip activityEnd if activityStart was never forwarded to Gemini
-          // this turn AND zero audio was sent — a truly empty turn.
-          // When activityStart was already sent (activitySignalSent = true here, before
-          // the reset below), we always forward activityEnd so Gemini's turn machinery
-          // closes gracefully even if VAD filtered all audio for this turn.
-          if (!activitySignalSent && audioChunksSentThisTurn === 0) {
-            logger.warn({ ts: Date.now(), inActivityWindow: beforeInActivity }, "activityEnd skipped — truly empty turn (activityStart was never sent to Gemini)");
-            trailPush("activityEnd-SKIPPED-no-start-no-audio");
-            activitySignalSent = false;
-            if (clientWs.readyState === NodeWS.OPEN) {
-              clientWs.send(JSON.stringify({ type: "activityState", active: false }));
-            }
-            return;
-          }
           activitySignalSent = false;
           logger.info({ ts: Date.now(), event: "activityEnd", before: { inActivityWindow: beforeInActivity, activitySignalSent: true }, after: { inActivityWindow: false, activitySignalSent: false } }, "state: activityEnd");
           trailPush("activityEnd");

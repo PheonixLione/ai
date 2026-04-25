@@ -731,9 +731,11 @@ export default function App() {
 
       let isSpeaking = false;
       let silenceFrames = 0;
+      let speechFrameCount = 0;
       let rmsUpdateCounter = 0;
       const SPEECH_THRESHOLD = 0.008;
-      const SILENCE_FRAMES_END = 30; // ~1500ms at ~50ms/frame
+      const SILENCE_FRAMES_TO_END = 18; // ~900ms of silence before activityEnd (~50ms/frame)
+      const MIN_SPEECH_FRAMES = 6;      // user must speak ≥ ~300ms before activityEnd can fire
 
       processor.onaudioprocess = (e) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
@@ -741,7 +743,7 @@ export default function App() {
 
         const input = e.inputBuffer.getChannelData(0);
 
-        // Compute RMS for client-side VAD
+        // Compute RMS for client-side activity detection
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
         const rms = Math.sqrt(sumSq / input.length);
@@ -756,6 +758,7 @@ export default function App() {
           silenceFrames = 0;
           if (!isSpeaking) {
             isSpeaking = true;
+            speechFrameCount = 0;
             console.log("ACTIVITY START — rms:", rms.toFixed(4));
             // Track pause duration: time since last speech end
             const lastEnd = fluencySignalsRef.current.lastActivityEndMs;
@@ -767,14 +770,17 @@ export default function App() {
               }
             }
             wsRef.current.send(JSON.stringify({ type: "activityStart" }));
+          } else {
+            speechFrameCount++;
           }
         } else if (isSpeaking) {
           silenceFrames++;
-          if (silenceFrames >= SILENCE_FRAMES_END) {
+          if (silenceFrames >= SILENCE_FRAMES_TO_END && speechFrameCount >= MIN_SPEECH_FRAMES) {
             isSpeaking = false;
             silenceFrames = 0;
+            speechFrameCount = 0;
             fluencySignalsRef.current.lastActivityEndMs = Date.now();
-            console.log("ACTIVITY END — silence frames:", SILENCE_FRAMES_END);
+            console.log("ACTIVITY END — silence frames:", SILENCE_FRAMES_TO_END);
             wsRef.current.send(JSON.stringify({ type: "activityEnd" }));
           }
         }
@@ -1463,28 +1469,6 @@ export default function App() {
                   ))}
                 </select>
               )}
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-indigo-300/70 text-xs font-medium">Mic Sensitivity</label>
-                  <span className="text-indigo-300/50 text-xs">
-                    {micSensitivity < 0.35 ? "Low" : micSensitivity > 0.65 ? "High" : "Balanced"}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  value={micSensitivity}
-                  onChange={(e) => setMicSensitivity(parseFloat(e.target.value))}
-                  className="w-full accent-indigo-400 cursor-pointer"
-                />
-                <div className="flex justify-between text-indigo-300/40 text-xs">
-                  <span>Less sensitive</span>
-                  <span>More sensitive</span>
-                </div>
-              </div>
 
               <button
                 onClick={testMicrophone}
