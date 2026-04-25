@@ -7,7 +7,7 @@
  */
 
 export const VAD_WINDOW = 512;
-export const VAD_THRESHOLD = 0.3;
+export const VAD_THRESHOLD = 0.15;
 
 // ---------------------------------------------------------------------------
 // Minimal structural interfaces so the module doesn't depend on the real
@@ -70,12 +70,18 @@ export type VadAction =
  * Mutates `state` in-place (ring buffer, LSTM state, pending queue).
  * Throws if `vadSession.run` throws — the caller is responsible for the
  * error-fallback path (flushing pending audio so speech is never silently lost).
+ *
+ * @param onWindowResult  Optional callback invoked for every 512-sample window
+ *   evaluated. Receives the raw Silero confidence score, the threshold it was
+ *   compared against, and whether the window was classified as speech.
+ *   Intended for debug logging in the caller — keeps this module logger-free.
  */
 export async function processVadChunk(
   raw: Buffer,
   state: VadChunkState,
   vadSession: VadSessionLike,
-  ortLib: OrtLike
+  ortLib: OrtLike,
+  onWindowResult?: (confidence: number, threshold: number, isSpeech: boolean) => void
 ): Promise<VadAction> {
   state.vadPendingRaw.push(raw);
 
@@ -126,9 +132,11 @@ export async function processVadChunk(
     windowsProcessed++;
 
     const confidence = (results["output"].data as Float32Array)[0];
-    if (confidence >= VAD_THRESHOLD) {
+    const isSpeech = confidence >= VAD_THRESHOLD;
+    if (isSpeech) {
       chunkHasSpeech = true;
     }
+    onWindowResult?.(confidence, VAD_THRESHOLD, isSpeech);
   }
 
   if (windowsProcessed === 0) {

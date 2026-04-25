@@ -400,7 +400,13 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
             // Cast: ort.InferenceSession is a strict superset of VadSessionLike;
             // the cast lets the function stay dependency-free of onnxruntime-node.
             vadSession as unknown as Parameters<typeof processVadChunk>[2],
-            ort as unknown as Parameters<typeof processVadChunk>[3]
+            ort as unknown as Parameters<typeof processVadChunk>[3],
+            (confidence, threshold, isSpeech) => {
+              logger.debug(
+                { confidence: confidence.toFixed(4), threshold, isSpeech },
+                `VAD window: ${isSpeech ? "SPEECH" : "non-speech"} (score=${confidence.toFixed(4)} vs threshold=${threshold})`
+              );
+            }
           );
 
           // Re-check all gating conditions after the async inference calls.
