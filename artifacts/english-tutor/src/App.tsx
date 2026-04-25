@@ -975,6 +975,16 @@ export default function App() {
   }, [interruptAi]);
 
   useEffect(() => {
+    const onGlobalRelease = () => { handleBargeInEnd(); };
+    window.addEventListener("pointerup", onGlobalRelease);
+    window.addEventListener("touchend", onGlobalRelease);
+    return () => {
+      window.removeEventListener("pointerup", onGlobalRelease);
+      window.removeEventListener("touchend", onGlobalRelease);
+    };
+  }, [handleBargeInEnd]);
+
+  useEffect(() => {
     if (screen === "onboarding" && onboardingStep === "assessment") {
       setShowSkipButton(false);
       assessmentTimeoutRef.current = setTimeout(() => {
@@ -1565,15 +1575,35 @@ export default function App() {
         {isActive && (
           <div className="flex flex-col items-center gap-3">
             {sessionState === "ai-speaking" && (
-              <button
-                onClick={interruptAi}
-                onTouchEnd={(e) => { e.preventDefault(); interruptAi(); }}
-                className="w-16 h-16 md:w-20 md:h-20 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none bg-rose-600 hover:bg-rose-500 ring-rose-400"
-              >
-                <svg className="w-7 h-7 md:w-8 md:h-8 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
-                </svg>
-              </button>
+              <div className="flex items-center gap-4">
+                <div className="flex flex-col items-center gap-1">
+                  <button
+                    onClick={interruptAi}
+                    onTouchEnd={(e) => { e.preventDefault(); interruptAi(); }}
+                    className="w-14 h-14 md:w-16 md:h-16 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none bg-rose-600 hover:bg-rose-500 ring-rose-400"
+                  >
+                    <svg className="w-6 h-6 md:w-7 md:h-7 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
+                    </svg>
+                  </button>
+                  <span className="text-[10px] text-rose-400/70 select-none">Stop</span>
+                </div>
+                <div className="flex flex-col items-center gap-1">
+                  <button
+                    onPointerDown={handleBargeInStart}
+                    onPointerUp={handleBargeInEnd}
+                    onPointerLeave={handleBargeInEnd}
+                    onTouchStart={(e) => { e.preventDefault(); handleBargeInStart(); }}
+                    onTouchEnd={(e) => { e.preventDefault(); handleBargeInEnd(); }}
+                    className="w-14 h-14 md:w-16 md:h-16 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none bg-teal-600 hover:bg-teal-500 ring-teal-400"
+                  >
+                    <svg className="w-6 h-6 md:w-7 md:h-7 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+                    </svg>
+                  </button>
+                  <span className="text-[10px] text-teal-400/70 select-none">Hold to speak</span>
+                </div>
+              </div>
             )}
             {sessionState === "listening" && (
               <button
@@ -1590,10 +1620,10 @@ export default function App() {
               </button>
             )}
             <p className="text-xs text-indigo-300/70 select-none">
-              {sessionState === "ai-speaking" ? "Tap to interrupt" : sessionState === "listening" ? "Speak naturally — pause when done" : "Connecting..."}
+              {sessionState === "ai-speaking" ? "Stop Aria or hold to speak over her" : sessionState === "listening" ? "Speak naturally — pause when done" : "Connecting..."}
             </p>
             {sessionState === "ai-speaking" && (
-              <p className="hidden md:block text-xs text-indigo-400/50 select-none">Press Space to interrupt</p>
+              <p className="hidden md:block text-xs text-indigo-400/50 select-none">Press Space to stop</p>
             )}
             {sessionState === "listening" && (
               <p className="text-xs text-indigo-400/50 select-none">Hold mic button to jump in</p>

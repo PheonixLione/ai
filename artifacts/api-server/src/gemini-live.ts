@@ -731,6 +731,42 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
             aiSpeaking = false;
             setInterrupted();
           }
+        } else if (msg.type === "bargeInStart") {
+          trailPush("bargeInStart");
+          if (aiSpeaking) {
+            aiSpeaking = false;
+            setInterrupted();
+          }
+          if (!sessionReady) return;
+          if (activitySignalSent) {
+            logger.warn({ ts: Date.now(), activitySignalSent }, "bargeInStart skipped — activity window already open");
+            trailPush("bargeInStart-DUPLICATE-SKIPPED");
+          } else {
+            inActivityWindow = true;
+            activitySignalSent = true;
+            clearInterrupted("bargeInStart");
+            logger.info({ ts: Date.now(), event: "bargeInStart" }, "state: bargeInStart — opening activity window");
+            if (geminiSession) {
+              logSend("bargeIn-activityStart", { activityStart: {} });
+              geminiSession.sendRealtimeInput({ activityStart: {} });
+              if (clientWs.readyState === NodeWS.OPEN) {
+                clientWs.send(JSON.stringify({ type: "activityState", active: true }));
+              }
+            }
+          }
+        } else if (msg.type === "bargeInEnd") {
+          trailPush("bargeInEnd");
+          const hadActivityStart = activitySignalSent;
+          inActivityWindow = false;
+          activitySignalSent = false;
+          logger.info({ ts: Date.now(), event: "bargeInEnd", hadActivityStart }, "state: bargeInEnd — closing activity window");
+          if (hadActivityStart && geminiSession) {
+            logSend("bargeIn-activityEnd", { activityEnd: {} });
+            geminiSession.sendRealtimeInput({ activityEnd: {} });
+            if (clientWs.readyState === NodeWS.OPEN) {
+              clientWs.send(JSON.stringify({ type: "activityState", active: false }));
+            }
+          }
         } else if (msg.type === "activityStart") {
           if (!sessionReady) return;
           if (activitySignalSent) {
