@@ -10,6 +10,22 @@ import { TopBanner } from "./components/ui/TopBanner";
 import { ThemeToggle } from "./components/ui/ThemeToggle";
 import { BottomNav, type NavKey } from "./components/ui/BottomNav";
 
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (config: {
+            client_id: string;
+            callback: (response: { credential: string }) => void;
+          }) => void;
+          prompt: () => void;
+        };
+      };
+    };
+  }
+}
+
 type SessionState = "idle" | "connecting" | "ready" | "listening" | "ai-speaking" | "error";
 
 type Correction = {
@@ -23,35 +39,48 @@ type Scenario = {
   key: string;
   label: string;
   description: string;
-  icon: string;
 };
 
 const SCENARIOS: Scenario[] = [
   {
     key: "job_interview",
     label: "Job Interview",
-    description: "Practice answering tough interview questions with a strict hiring manager",
-    icon: "💼",
-  },
-  {
-    key: "restaurant",
-    label: "Ordering at a Restaurant",
-    description: "Order your meal, ask about specials, and navigate a real dining experience",
-    icon: "🍽️",
+    description: "Practise answering tough interview questions with a strict hiring manager",
   },
   {
     key: "casual_chat",
     label: "Casual Chat",
     description: "Have a relaxed, free-flowing conversation on any topic you like",
-    icon: "💬",
   },
 ];
+
+function ScenarioIcon({ scenarioKey, className }: { scenarioKey: string; className?: string }) {
+  const common = { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  if (scenarioKey === "job_interview") {
+    return (
+      <svg className={className} {...common}>
+        <path d="M20 7H4a1 1 0 00-1 1v11a1 1 0 001 1h16a1 1 0 001-1V8a1 1 0 00-1-1z" />
+        <path d="M16 7V5a2 2 0 00-2-2h-4a2 2 0 00-2 2v2" />
+        <path d="M3 13h18" />
+      </svg>
+    );
+  }
+  // casual_chat
+  return (
+    <svg className={className} {...common}>
+      <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z" />
+      <path d="M8 10h.01M12 10h.01M16 10h.01" />
+    </svg>
+  );
+}
 
 const WS_PATH = "/api/ws/gemini-live";
 // In production, VITE_API_URL is injected at build time pointing at the API Cloud Run service.
 // In dev, falls back to the same host (Vite proxy handles /api routing).
 const API_ORIGIN = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "")
   ?? `${window.location.protocol}//${window.location.host}`;
+
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
 
 function getApiBase(): string {
   return API_ORIGIN;
@@ -137,6 +166,8 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string) => v
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const googleCallbackRef = useRef<((r: { credential: string }) => void) | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,6 +193,53 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string) => v
     } finally {
       setLoading(false);
     }
+  };
+
+  // Reassign every render so the GIS callback always holds current state
+  googleCallbackRef.current = async (response: { credential: string }) => {
+    setGoogleLoading(true);
+    setError("");
+    try {
+      const res = await fetch(`${getApiBase()}/api/auth/google`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: response.credential }),
+      });
+      const data = (await res.json()) as { token?: string; username?: string; error?: string };
+      if (!res.ok) {
+        setError(data.error ?? "Google sign-in failed");
+      } else if (data.token && data.username) {
+        localStorage.setItem("auth_token", data.token);
+        localStorage.setItem("auth_username", data.username);
+        onAuth(data.token, data.username);
+      }
+    } catch {
+      setError("Network error — please try again");
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID) return;
+    const init = () => {
+      if (!window.google) return;
+      window.google.accounts.id.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: (r) => googleCallbackRef.current?.(r),
+      });
+    };
+    if (window.google) {
+      init();
+    } else {
+      const script = document.querySelector<HTMLScriptElement>('script[src*="gsi/client"]');
+      script?.addEventListener("load", init, { once: true });
+    }
+  }, []);
+
+  const handleGoogleClick = () => {
+    if (!window.google || !GOOGLE_CLIENT_ID) return;
+    window.google.accounts.id.prompt();
   };
 
   return (
@@ -193,8 +271,8 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string) => v
             <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-stone mb-3">
               Coach Aria
             </p>
-            <h1 className="font-display font-light text-[2.25rem] sm:text-[2.75rem] leading-[1.05] text-coffee tracking-tight">
-              English you can <em className="font-display italic text-coral" style={{ fontVariationSettings: '"opsz" 144' }}>feel</em>.
+            <h1 className="font-display text-[2.5rem] sm:text-[3.25rem] leading-[0.95] text-coffee">
+              English you can <em className="font-voice text-coral text-[2.75rem] sm:text-[3.5rem]">feel</em>.
             </h1>
             <p className="mt-3 text-stone text-sm sm:text-base leading-relaxed">
               A voice coach that listens, corrects gently, and remembers you.
@@ -269,6 +347,31 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string) => v
                 {mode === "login" ? "Log in" : "Create account"}
               </Button>
             </form>
+
+            {GOOGLE_CLIENT_ID && (
+              <>
+                <div className="flex items-center gap-3 my-5">
+                  <div className="flex-1 h-px bg-line" />
+                  <span className="text-xs text-stone font-mono uppercase tracking-wider">or</span>
+                  <div className="flex-1 h-px bg-line" />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleGoogleClick}
+                  disabled={googleLoading}
+                  className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-[var(--radius-md)] border border-line bg-bone dark:bg-roast text-coffee text-sm font-semibold transition-colors hover:bg-line/40 disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px]"
+                >
+                  <svg viewBox="0 0 24 24" className="w-5 h-5 flex-shrink-0" aria-hidden>
+                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"/>
+                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+                  </svg>
+                  {googleLoading ? "Signing in…" : "Continue with Google"}
+                </button>
+              </>
+            )}
           </Card>
 
           <p className="text-center text-stone text-sm mt-6">
@@ -1214,8 +1317,8 @@ export default function App() {
           >
             <header className="text-center">
               <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-stone mb-3">Meet your coach</p>
-              <h1 className="font-display font-light text-[3rem] sm:text-[3.5rem] leading-[0.95] tracking-tight">
-                <em className="font-display italic text-coral" style={{ fontVariationSettings: '"opsz" 144, "SOFT" 100' }}>Aria</em>
+              <h1 className="font-display text-[4rem] sm:text-[5rem] leading-[0.9] text-coffee">
+                Coach <em className="font-voice text-coral text-[4.25rem] sm:text-[5.25rem]">Aria</em>
               </h1>
               <p className="mt-3 text-stone text-sm sm:text-base leading-relaxed max-w-sm mx-auto">
                 Your personal English coach. Warm, patient, and listening — always.
@@ -1234,7 +1337,7 @@ export default function App() {
                 ].map((q, i) => (
                   <li key={i} className="flex items-start gap-3">
                     <span className="font-mono text-[11px] text-coral mt-1.5 w-5 shrink-0">0{i + 1}</span>
-                    <span className="font-display italic text-coffee text-[15px] leading-snug">"{q}"</span>
+                    <span className="font-voice text-coffee text-lg leading-snug">"{q}"</span>
                   </li>
                 ))}
               </ol>
@@ -1291,7 +1394,7 @@ export default function App() {
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center text-center gap-10 px-5 py-10">
           <div className="space-y-2">
             <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-stone">Fluency assessment</p>
-            <h2 className="font-display italic text-2xl sm:text-3xl text-coffee" style={{ fontVariationSettings: '"opsz" 144' }}>
+            <h2 className="font-voice text-3xl sm:text-4xl text-coffee">
               {sessionState === "listening" ? "I'm listening." :
                sessionState === "ai-speaking" ? "Take your time…" :
                sessionState === "connecting" ? "Setting things up…" :
@@ -1302,7 +1405,7 @@ export default function App() {
           <VoiceOrb state={sessionState} micVolume={micVolume} size={220} />
 
           <div className="space-y-3 max-w-sm">
-            <p className="font-display italic text-lg text-coffee min-h-[1.75rem]">{statusText}</p>
+            <p className="font-voice text-xl text-stone min-h-[1.75rem]">{statusText}</p>
             {sessionState !== "idle" && sessionState !== "error" && (
               <div className="flex gap-[3px] items-center justify-center h-5">
                 {Array.from({ length: 24 }).map((_, i) => (
@@ -1368,7 +1471,7 @@ export default function App() {
               <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-stone">
                 {assessmentSkipped ? "Starting level set" : "Assessment complete"}
               </p>
-              <h1 className="font-display italic text-3xl text-coffee" style={{ fontVariationSettings: '"opsz" 144' }}>
+              <h1 className="font-display text-3xl text-coffee">
                 Your starting level
               </h1>
               {assessmentSkipped && (
@@ -1389,7 +1492,7 @@ export default function App() {
             </motion.div>
 
             <Card className="p-5">
-              <p className="font-display italic text-coffee text-lg leading-relaxed" style={{ fontVariationSettings: '"opsz" 144' }}>
+              <p className="font-voice text-coffee text-xl leading-relaxed">
                 {message}
               </p>
             </Card>
@@ -1433,7 +1536,7 @@ export default function App() {
     <>
       <div className="px-5 py-4 border-b border-line flex items-center justify-between shrink-0">
         <div>
-          <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Feedback</h2>
+          <h2 className="font-display text-coffee text-base">Feedback</h2>
           <p className="text-stone text-xs mt-0.5 font-sans">Gentle corrections, in real time</p>
         </div>
         <div className="flex items-center gap-2">
@@ -1464,7 +1567,7 @@ export default function App() {
             className="mx-4 mt-4 px-4 py-3 rounded-[var(--radius-md)] bg-spark/20 border border-spark/60"
           >
             <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-coffee/70 mb-2">Repeat after me</p>
-            <p className="font-display italic text-coffee text-base leading-snug break-words" style={{ fontVariationSettings: '"opsz" 144' }}>
+            <p className="font-voice text-coffee text-lg leading-snug break-words">
               "{correctionPrompt.corrected}"
             </p>
             <p className="text-stone text-xs mt-1 line-through leading-snug break-words font-sans">
@@ -1483,7 +1586,7 @@ export default function App() {
               </svg>
             </div>
             <div>
-              <p className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Nothing to correct yet</p>
+              <p className="font-display text-coffee text-base">Nothing to correct yet</p>
               <p className="text-stone text-xs mt-1 font-sans">Mistakes appear here as you practice</p>
             </div>
           </div>
@@ -1515,14 +1618,6 @@ export default function App() {
         onDismiss={() => setVadWarning(false)}
       />
 
-      {/* Decorative arc — bottom-left, low-opacity coral */}
-      <svg
-        className="absolute -bottom-32 -left-32 w-[28rem] h-[28rem] opacity-[0.06] pointer-events-none text-coral hidden sm:block"
-        viewBox="0 0 400 400" fill="none" aria-hidden
-      >
-        <circle cx="200" cy="200" r="170" stroke="currentColor" strokeWidth="48" />
-      </svg>
-
       {/* Top bar */}
       <div className="absolute top-3 right-3 md:top-5 md:right-5 z-20 flex items-center gap-2">
         {authUsername && (
@@ -1550,20 +1645,25 @@ export default function App() {
       </div>
 
       {/* Hero column */}
-      <div className="relative z-10 flex flex-col items-center justify-center flex-1 gap-6 md:gap-9 px-5 md:px-8 pt-16 pb-24 md:py-10 text-center min-w-0">
+      <div className="relative z-10 flex flex-col items-center justify-center flex-1 gap-9 md:gap-12 px-5 md:px-10 pt-20 pb-28 md:py-12 text-center min-w-0">
         <header className="space-y-1.5 max-w-full">
           <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-stone">
             {isActive ? "Live session" : "Coach Aria"}
           </p>
-          <h1 className="font-display italic text-[1.65rem] md:text-3xl text-coffee leading-tight" style={{ fontVariationSettings: '"opsz" 144' }}>
-            {isActive
-              ? (sessionState === "listening" ? "I'm listening." :
-                 sessionState === "ai-speaking" ? "Take your time…" :
-                 sessionState === "connecting" ? "Setting things up…" :
-                 sessionState === "error" ? "Something went off." :
-                 "Ready when you are.")
-              : "What would you like to practise today?"}
-          </h1>
+          {isActive ? (
+            <h1 className="font-voice text-coffee text-3xl md:text-4xl leading-tight">
+              {sessionState === "listening" ? "I'm listening." :
+               sessionState === "ai-speaking" ? "Take your time…" :
+               sessionState === "connecting" ? "Setting things up…" :
+               sessionState === "error" ? "Something went off." :
+               "Ready when you are."}
+            </h1>
+          ) : (
+            <h1 className="font-display text-coffee text-3xl md:text-5xl leading-[0.95]">
+              What would you like<br />
+              to <em className="font-voice text-coral">practise</em> today?
+            </h1>
+          )}
         </header>
 
         {isActive && <VoiceOrb state={sessionState} micVolume={micVolume} size={220} />}
@@ -1612,19 +1712,27 @@ export default function App() {
         )}
 
         {!isActive && (
-          <div className="w-full max-w-md space-y-5">
-            {/* Microphone test + device selector */}
-            <Card className="p-4 space-y-3">
+          <div className="w-full max-w-lg space-y-8">
+            {/* Microphone test + device selector — generous padding */}
+            <Card className="p-6 space-y-4">
               <div className="flex items-baseline justify-between gap-3">
-                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone">Microphone</p>
-                {micTestStatus === "granted" && <span className="font-mono text-[10px] text-coral">Working</span>}
-                {micTestStatus === "denied" && <span className="font-mono text-[10px] text-error">Blocked</span>}
+                <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-stone">Microphone</p>
+                {micTestStatus === "granted" && (
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-coral flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-coral" /> Working
+                  </span>
+                )}
+                {micTestStatus === "denied" && (
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-error flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-error" /> Blocked
+                  </span>
+                )}
               </div>
               {micDevices.length > 1 && (
                 <select
                   value={selectedMicId}
                   onChange={(e) => setSelectedMicId(e.target.value)}
-                  className="w-full rounded-[var(--radius-sm)] bg-bone border border-line text-coffee text-sm px-3 py-2 focus:outline-none focus:border-coral focus:ring-2 focus:ring-coral/20 min-h-[44px]"
+                  className="w-full rounded-[var(--radius-sm)] bg-bone border border-line text-coffee text-sm px-3 py-2.5 focus:outline-none focus:border-coral focus:ring-2 focus:ring-coral/20 min-h-[44px]"
                 >
                   <option value="">Default microphone</option>
                   {micDevices.map((d) => (
@@ -1635,8 +1743,8 @@ export default function App() {
                 </select>
               )}
               <Button
-                variant="outline"
-                size="sm"
+                variant="secondary"
+                size="md"
                 fullWidth
                 onClick={testMicrophone}
                 disabled={micTestStatus === "testing"}
@@ -1645,43 +1753,60 @@ export default function App() {
                 {micTestStatus === "testing" ? "Testing…" : "Test microphone"}
               </Button>
               {micTestMessage && (
-                <p className={`text-xs leading-snug break-words ${micTestStatus === "granted" ? "text-coral" : micTestStatus === "denied" ? "text-error" : "text-stone"}`}>
+                <p className={`text-xs leading-relaxed break-words ${micTestStatus === "granted" ? "text-coral" : micTestStatus === "denied" ? "text-error" : "text-stone"}`}>
                   {micTestMessage}
                 </p>
               )}
             </Card>
 
-            {/* Scenario picker — editorial cards, not pill toggles */}
-            <div className="space-y-3">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone text-center">Choose a scenario</p>
-              <div className="space-y-2.5">
+            {/* Scenario picker — clearer hierarchy via icon medallion + hover */}
+            <div className="space-y-4">
+              <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-stone text-center">Choose a scenario</p>
+              <div className="space-y-3">
                 {SCENARIOS.map((s) => {
                   const active = selectedScenario === s.key;
                   return (
                     <button
                       key={s.key}
                       onClick={() => setSelectedScenario(s.key)}
-                      className={`w-full text-left p-4 rounded-[var(--radius-md)] border transition-all duration-200 active:scale-[0.99] focus:outline-none min-h-[64px] ${
+                      className={`group relative w-full text-left p-5 pl-6 rounded-[var(--radius-lg)] border transition-all duration-200 active:scale-[0.99] focus:outline-none min-h-[88px] ${
                         active
-                          ? "bg-cream border-coral shadow-md shadow-coral/15"
-                          : "bg-cream border-line hover:border-coral/50"
+                          ? "bg-coral-tint border-line border-l-[3px] border-l-coral shadow-lg shadow-coral/15 dark:bg-cream"
+                          : "bg-cream border-line-strong hover:border-coral hover:shadow-md hover:shadow-coral/10 hover:-translate-y-px"
                       }`}
                     >
-                      <div className="flex items-start gap-3">
-                        <span className="text-2xl leading-none shrink-0 mt-0.5" aria-hidden>{s.icon}</span>
+                      <div className="flex items-center gap-4">
+                        {/* Icon medallion — always coral, white SVG icon inside */}
+                        <span
+                          className={`shrink-0 w-12 h-12 rounded-full flex items-center justify-center text-bone transition-colors duration-200 ${
+                            active ? "bg-coral-strong" : "bg-coral group-hover:bg-coral-strong"
+                          }`}
+                          aria-hidden
+                        >
+                          <ScenarioIcon scenarioKey={s.key} className="w-6 h-6" />
+                        </span>
                         <div className="min-w-0 flex-1">
-                          <p className={`font-display italic text-base leading-tight ${active ? "text-coral" : "text-coffee"}`} style={{ fontVariationSettings: '"opsz" 144' }}>
+                          <p
+                            className={`font-display text-[1.15rem] leading-tight transition-colors ${
+                              active ? "text-coral" : "text-coffee"
+                            }`}
+                          >
                             {s.label}
                           </p>
-                          <p className="text-xs text-stone mt-1 leading-snug break-words font-sans">{s.description}</p>
+                          <p className="text-[13px] text-stone mt-1 leading-snug break-words font-sans">{s.description}</p>
                         </div>
-                        {active && (
-                          <span className="ml-auto shrink-0 w-5 h-5 rounded-full bg-coral flex items-center justify-center mt-0.5">
-                            <svg className="w-3 h-3 text-bone" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                            </svg>
-                          </span>
-                        )}
+                        <span
+                          className={`shrink-0 w-6 h-6 rounded-full flex items-center justify-center border transition-all ${
+                            active
+                              ? "bg-coral border-coral text-bone"
+                              : "bg-transparent border-line-strong text-transparent group-hover:border-coral/60"
+                          }`}
+                          aria-hidden
+                        >
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                          </svg>
+                        </span>
                       </div>
                     </button>
                   );
@@ -1696,6 +1821,7 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 8 }}
                   transition={{ duration: 0.22 }}
+                  className="pt-1"
                 >
                   <Button size="lg" fullWidth onClick={() => startSession()}>
                     Start training
