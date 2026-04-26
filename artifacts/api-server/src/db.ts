@@ -172,6 +172,17 @@ export async function initDb(): Promise<void> {
     ADD COLUMN IF NOT EXISTS vocab_score NUMERIC(4,1)
   `);
 
+  await pool.query(`
+    ALTER TABLE users
+    ALTER COLUMN username TYPE VARCHAR(255)
+  `);
+
+  await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS google_id VARCHAR(255) UNIQUE,
+    ADD COLUMN IF NOT EXISTS avatar_url TEXT
+  `);
+
   logger.info("DB tables ready");
 }
 
