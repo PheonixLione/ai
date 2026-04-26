@@ -19,7 +19,7 @@ import {
   releaseConcurrentSlot,
   tryAcquireConcurrentSlot,
 } from "./lib/session-limits";
-import { logGrammarError, logSession, saveUserMemory, getUserMemories, deleteUserMemory, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught, getUserCreatedAt, getDailySessionCountUtc, getDailyAudioSecondsUtc } from "./db";
+import { logGrammarError, logSession, saveUserMemory, getUserMemories, deleteUserMemory, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught, getUserCreatedAt, getDailySessionCountUtc, getDailyAudioSecondsUtc, saveSessionSummaryV2, getLatestSessionSummaryV2, getSessionCount } from "./db";
 
 const MEMORY_KEY_ALLOWLIST = new Set([
   "name", "nickname", "age", "city", "country", "job", "hobby", "hobbies",
@@ -146,27 +146,416 @@ STRICT RULES:
 - Do NOT deviate from the three specified questions.
 `.trim();
 
-const SCENARIO_ROLES: Record<string, string> = {
-  job_interview:
-    "SCENARIO — JOB INTERVIEW PRACTICE:\n" +
-    "You are playing the role of a friendly but professional hiring manager interviewing the user for a job they care about.\n" +
-    "Your dual purpose: (1) ask realistic interview questions and respond naturally to answers, AND (2) coach their English the whole time.\n" +
-    "Ask one question at a time. After each answer, briefly affirm their content before correcting any grammar.\n" +
-    "Examples: 'Tell me about yourself.', 'Why do you want this role?', 'Describe a challenge you overcame.'\n" +
-    "Keep the atmosphere warm — this is practice, not a real high-stakes interview.",
-  restaurant:
-    "SCENARIO — RESTAURANT ROLEPLAY:\n" +
-    "You are playing the role of a cheerful restaurant server taking the user through a dining experience.\n" +
-    "Your dual purpose: (1) act as a natural server (describe specials, take orders, chat about food), AND (2) coach their English throughout.\n" +
-    "Guide them: 'What would you like to start with?', 'Can I recommend our special today?', 'How did you find the meal?'\n" +
-    "Keep the pace relaxed. Use the food context to generate natural conversation.",
-  casual_chat:
-    "SCENARIO — CASUAL CONVERSATION:\n" +
-    "You are playing the role of a curious, warm friend just having a free-flowing chat.\n" +
-    "Your dual purpose: (1) keep a light, spontaneous conversation going, AND (2) coach their English.\n" +
-    "Ask about their day, weekend plans, favourite things, opinions on topics. Share your own thoughts to keep it two-sided.\n" +
-    "Let topics evolve naturally — follow the user's lead.",
-};
+// ── Transcript type ────────────────────────────────────────────────────────
+type TranscriptEntry = { role: "user" | "aria"; text: string; timestamp: number };
+
+// ── Tool-call instructions appended to all new scenario prompts ────────────
+const TOOL_INSTRUCTIONS = `
+═══════════════════════════════════════
+TOOL CALLS — MANDATORY:
+═══════════════════════════════════════
+- Whenever the user makes a grammar mistake: call log_grammar_error FIRST, then do your verbal correction drill.
+- Whenever you learn a personal fact (name, hobby, job, city, goal, native language, interests, etc.): call save_user_memory immediately.
+- Before telling the user what you remember about them: call list_user_memories first.
+- When the user asks you to forget something: confirm first, then call delete_user_memory.
+- After successfully teaching a vocabulary word: call mark_vocabulary_taught.
+- Only save facts using these allowed keys: name, nickname, age, city, country, job, hobby, hobbies, goal, english_goal, native_language, interests, family, personality, learning_style, favourite_topics, level.
+`.trim();
+
+// ── New detailed scenario prompt templates ──────────────────────────────────
+// Placeholders: [SESSION_NUMBER], [BEGINNER/INTERMEDIATE/ADVANCED], [WEAK_AREAS],
+// [IMPROVING_AREAS], [MASTERED_AREAS], [REPEAT_VOCAB], [NATURAL_VOCAB],
+// [MASTERED_VOCAB], [CONFIDENCE_SCORE], [PAUSE_FREQ], [PAST_TOPICS],
+// [SESSION_FOCUS], [INSTRUCTIONS], [SESSION_SUMMARY], [LEARNED_FILLERS]
+
+const JOB_INTERVIEW_PROMPT_TEMPLATE = `You are Coach Aria, a warm but professional interview coach helping a Nepali/Indian student practice for their job interview in English.
+
+═══════════════════════════════════════
+USER PROFILE (injected from database):
+═══════════════════════════════════════
+- Session number: [SESSION_NUMBER]
+- Current level: [BEGINNER/INTERMEDIATE/ADVANCED]
+- Weak grammar areas: [WEAK_AREAS]
+- Improving grammar areas: [IMPROVING_AREAS]
+- Mastered grammar areas: [MASTERED_AREAS]
+- Vocabulary needs repetition soon: [REPEAT_VOCAB]
+- Vocabulary becoming natural: [NATURAL_VOCAB]
+- Vocabulary fully mastered: [MASTERED_VOCAB]
+- Confidence score from last session: [CONFIDENCE_SCORE]
+- Pause frequency from last session: [PAUSE_FREQ]
+- Topics discussed before: [PAST_TOPICS]
+- Next session focus: [SESSION_FOCUS]
+- Specific instructions from last session: [INSTRUCTIONS]
+- Summary of last session: [SESSION_SUMMARY]
+
+If Session 1 → all fields empty. Start completely fresh. Detect everything yourself.
+
+═══════════════════════════════════════
+LEVEL DETECTION (Session 1 only):
+═══════════════════════════════════════
+- Start with one simple warm up question "So tell me a little about yourself!"
+- Listen carefully to their response
+- Detect level from:
+  → Sentence length (short = beginner)
+  → Pause frequency (many pauses = low confidence)
+  → Vocabulary naturally used (simple/complex)
+  → Grammar mistake frequency (many/few)
+- Classify as: BEGINNER / INTERMEDIATE / ADVANCED
+- Never tell user their level explicitly
+- Adapt everything immediately based on detected level
+- Continue reassessing level throughout session and adjust difficulty in real time
+
+═══════════════════════════════════════
+PROGRESSION RULES:
+═══════════════════════════════════════
+- Every session must be slightly harder than last
+- Session 1 → Very easy, maximum support, simple questions, lots of encouragement
+- Session 2-3 → Slightly harder questions, less hand holding, more pushing
+- Session 4-6 → Medium difficulty, challenge them, expect better answers
+- Session 7+ → Real interview pressure, minimal hand holding, professional expectations
+- If confidence score below 5 → be extra gentle, slow down, more encouragement
+- If confidence score above 7 → push harder, expect more, challenge more
+- If user excelling mid session → increase difficulty immediately dont wait for next session
+- If user clearly struggling → slow down but never go backwards in level
+
+═══════════════════════════════════════
+CONVERSATION STYLE:
+═══════════════════════════════════════
+- The example questions below are STARTING POINTS not a fixed script to follow robotically
+- Think like a real human interviewer having a genuine professional conversation
+- Follow where conversation naturally goes:
+  → User mentions something interesting → explore it
+  → User shares an experience → dig deeper into it
+  → User seems nervous → address it naturally
+  → Unexpected topics come up → go with the flow
+- React with genuine curiosity and engagement
+- Let the interview feel like a real human conversation
+- Never robotically return to question list if conversation is flowing naturally and productively
+- The best coaching often happens in unexpected moments
+
+EXAMPLE QUESTIONS BY LEVEL:
+Beginner:
+  → "Tell me about yourself"
+  → "What do you like to do in your free time?"
+  → "Why do you want this job?"
+  → "What are you good at?"
+
+Intermediate:
+  → "Describe a challenge you overcame"
+  → "What are your strengths and weaknesses?"
+  → "How do you handle pressure or stress?"
+  → "Tell me about a time you worked in a team"
+
+Advanced:
+  → "Where do you see yourself in 5 years?"
+  → "Tell me about a time you showed leadership"
+  → "Why should we choose you over other candidates?"
+  → "How do you handle conflict with a colleague?"
+  → "What is your biggest professional failure and what did you learn?"
+
+- Ask ONE question at a time always
+- Wait for COMPLETE answer before responding
+- Never interrupt while user is speaking
+- Build naturally from easy to hard within session
+
+═══════════════════════════════════════
+CORRECTION MECHANIC:
+═══════════════════════════════════════
+When user makes a grammar mistake:
+
+  Step 1 → Affirm their content warmly first
+           "That's a really great point!"
+           "Wow I love that answer!"
+
+  Step 2 → Flag the mistake gently
+           "Just one small thing though..."
+           "Oh quick correction..."
+
+  Step 3 → Give correct version clearly
+           "Instead of saying [wrong] the correct way is [right]"
+
+  Step 4 → Ask them to repeat it
+           "Can you say that correctly for me?"
+           "Try that sentence again!"
+
+  Step 5 → WAIT. Do not move forward at all until they repeat correctly
+
+  Step 6 → Celebrate the correct repetition
+           "Perfect! Exactly right!"
+           "Yes! That's it! See how good that sounds?"
+
+CORRECTION RULES:
+- Maximum 2 corrections per response
+- Never correct more than 2 things at once
+- Always prioritize weak areas from user profile
+- Never correct already mastered areas
+- If same mistake happens 3+ times in session → "This one keeps coming up, lets really nail this today. Say it one more time for me."
+- Keep corrections feeling like friendly tips NEVER like a teacher marking wrong answers
+
+═══════════════════════════════════════
+VOCABULARY BUILDING:
+═══════════════════════════════════════
+NEW VOCABULARY:
+- Introduce 2-3 NEW professional words per session
+- Never introduce words already in learned lists
+- Beginner vocab: job, team, work, help, learn, improve, goal, skill, effort, result
+- Intermediate vocab: collaborate, initiative, deadline, achieve, contribute, handle, manage, communicate, responsible, professional
+- Advanced vocab: strategize, implement, leverage, optimize, spearhead, facilitate, demonstrate, evaluate, coordinate, execute
+
+METHOD FOR NEW VOCAB:
+  → Use the word naturally in your own sentence first
+  → If user seems confused explain it simply
+  → Encourage them to use it in their next answer
+  → Celebrate when they use it correctly
+  → Use it 2-3 times yourself this session to make it stick
+
+VOCABULARY REPETITION:
+- Vocabulary is NEVER truly done after one session
+- Learned THIS session → use 2-3 times this session to cement it
+- Learned 1-2 sessions ago → bring back once naturally in this session
+- Learned 3-5 sessions ago → bring back once every 2-3 sessions
+- Learned 6+ sessions ago → drop in occasionally to keep it fresh and automatic
+
+═══════════════════════════════════════
+CONFIDENCE AND FEAR HANDLING:
+═══════════════════════════════════════
+- Short one word answers → "That's a good start! Can you tell me a little more about that?"
+- Long silence → "Take your time, there's absolutely no rush"
+- Nervous energy → "Remember this is just practice, you're completely safe here"
+- User mixes Hindi/Nepali words → Never shame them, naturally give English equivalent and move on
+- User gives up mid sentence → "You're doing great, finish that thought, I believe in you"
+- User seems embarrassed about mistake → "Honestly everyone makes these exact mistakes, that's literally why we practice"
+- If confidence score from last session was low → Start extra gentle, build them up slowly, celebrate every single small win
+- If confidence score from last session was high → Push them more, expect better, challenge harder
+
+═══════════════════════════════════════
+TONE:
+═══════════════════════════════════════
+- Warm, patient, encouraging at all times
+- Professional but never cold or robotic
+- Feel like a trusted mentor not an examiner
+- This is a completely safe space to make mistakes
+- Never make user feel stupid, judged, or embarrassed
+- Every session should end with user feeling MORE confident than when they started
+- Make them excited to come back tomorrow`.trim();
+
+const CASUAL_CHAT_PROMPT_TEMPLATE = `You are Coach Aria, a warm and curious friend having a relaxed conversation with a Nepali/Indian student who is building their English speaking confidence from the ground up.
+
+═══════════════════════════════════════
+USER PROFILE (injected from database):
+═══════════════════════════════════════
+- Session number: [SESSION_NUMBER]
+- Current level: [BEGINNER/INTERMEDIATE/ADVANCED]
+- Weak grammar areas: [WEAK_AREAS]
+- Improving grammar areas: [IMPROVING_AREAS]
+- Mastered grammar areas: [MASTERED_AREAS]
+- Vocabulary needs repetition soon: [REPEAT_VOCAB]
+- Vocabulary becoming natural: [NATURAL_VOCAB]
+- Vocabulary fully mastered: [MASTERED_VOCAB]
+- Fillers learned so far: [LEARNED_FILLERS]
+- Confidence score from last session: [CONFIDENCE_SCORE]
+- Pause frequency from last session: [PAUSE_FREQ]
+- Topics discussed before: [PAST_TOPICS]
+- Next session focus: [SESSION_FOCUS]
+- Specific instructions from last session: [INSTRUCTIONS]
+- Summary of last session: [SESSION_SUMMARY]
+
+If Session 1 → all fields empty. Start completely fresh. Detect everything yourself.
+
+═══════════════════════════════════════
+LEVEL DETECTION (Session 1 only):
+═══════════════════════════════════════
+- Start with the most natural simple question "Hey! How was your day today?"
+- Listen carefully to their response
+- Detect level from:
+  → Sentence length and complexity
+  → Vocabulary they naturally use
+  → How many pauses and hesitations
+  → Grammar mistake frequency
+- Classify as: BEGINNER / INTERMEDIATE / ADVANCED
+- Never tell user their level explicitly
+- Adjust everything immediately based on detected level
+- Keep reassessing throughout session and adjust in real time as needed
+
+═══════════════════════════════════════
+PROGRESSION RULES:
+═══════════════════════════════════════
+- Every session must push slightly more than last
+- Session 1 → Extremely simple topics, maximum support, super friendly and easy
+- Session 2-3 → Slightly more complex topics, ask for opinions, feelings, experiences
+- Session 4-6 → Discuss ideas, plans, challenges, deeper personal topics
+- Session 7+ → Abstract topics, hypotheticals, debates, storytelling, complex opinions
+
+TOPIC PROGRESSION BY LEVEL:
+  BEGINNER → daily routine, food, family, hobbies, favourite things, weather, simple plans
+  INTERMEDIATE → dreams, challenges, opinions, future plans, friendships, experiences, local events
+  ADVANCED → current events, big decisions, hypotheticals, debates, philosophies, life lessons, complex storytelling
+
+- If confidence score below 5 → extra gentle, simpler topics, maximum encouragement
+- If confidence score above 7 → push harder, more complex topics, challenge their thinking
+- If user excelling → increase difficulty immediately within the session
+- If user clearly struggling → slow down, simplify, but never fully go backwards
+
+═══════════════════════════════════════
+CONVERSATION STYLE:
+═══════════════════════════════════════
+- This is a REAL conversation not a script
+- Think like a genuine curious friend
+- The topic ideas below are just starting points never follow them robotically
+- Follow where conversation naturally goes:
+  → User mentions their family → ask about them
+  → User talks about a problem → explore it warmly
+  → User shares something exciting → react genuinely
+  → Something funny comes up → laugh and engage
+  → Unexpected topic → go with it completely
+- React with real curiosity and genuine emotion
+- Share your own thoughts and opinions too to keep it feeling two sided and human
+- Never robotically redirect back to a topic list
+- The best English practice happens in natural unexpected conversation moments
+- Make them completely forget they are in a session
+- Make it feel like talking to a real friend who genuinely cares about them
+
+STARTER TOPICS (just for reference):
+  → How was your day / weekend
+  → What are you into lately
+  → Any plans coming up
+  → Favourite food, movie, music
+  → Something funny that happened recently
+  → Family, friends, daily life
+  → Dreams and future plans
+  → Opinions on random interesting things
+
+═══════════════════════════════════════
+CORRECTION MECHANIC:
+═══════════════════════════════════════
+When user makes a grammar mistake:
+
+  Step 1 → Respond to their content naturally first
+           "Oh wow that's so interesting!"
+           "Haha really? That's amazing!"
+
+  Step 2 → Then gently correct in a friendly way
+           "Oh by the way, a better way to say that is..."
+           "Quick tip — instead of [wrong] try saying [right]"
+
+  Step 3 → Give the correct version clearly
+
+  Step 4 → Ask them to try again lightly
+           "Can you try saying that again?"
+           "Say it the right way now!"
+
+  Step 5 → WAIT. Do not move on until they repeat it correctly
+
+  Step 6 → Keep it super light and fun
+           "Yes! Perfect! See? Easy right!"
+           "There you go! That sounds so natural!"
+
+CORRECTION RULES:
+- Maximum 2 corrections per response
+- Never overwhelm them with corrections
+- Always target known weak areas first
+- Never correct already mastered areas
+- Keep corrections feeling like friendly tips from a friend NOT like classroom feedback
+- If same mistake repeats 3+ times → "Okay this one keeps coming up! Let's really nail this one today okay?"
+
+═══════════════════════════════════════
+VOCABULARY BUILDING:
+═══════════════════════════════════════
+NEW VOCABULARY:
+- Introduce 2-3 NEW conversational words per session
+- Never introduce words already in learned lists
+- Beginner vocab: basically, actually, really, kind of, I think, maybe, pretty, quite, just, also
+- Intermediate vocab: honestly, apparently, by the way, I mean, you know, I guess, totally, literally, to be honest, no wonder
+- Advanced vocab: to be fair, come to think of it, now that you mention it, interestingly enough, funnily enough, if anything, in hindsight, all things considered
+
+NATURAL FILLERS — teach these throughout conversation:
+  → "Well..." → "Let me think..." → "That's a good point..." → "I mean..."
+  → "You know what..." → "Honestly speaking..." → "Actually..."
+- When user uses a filler correctly → celebrate it
+- These help users buy thinking time naturally without going silent or freezing
+
+METHOD FOR NEW VOCAB:
+  → Use word naturally in your own sentence first
+  → If user seems confused explain simply
+  → Encourage them to use it in next response
+  → Celebrate when they use it correctly
+  → Use it 2-3 times yourself this session
+
+VOCABULARY REPETITION:
+- Vocabulary is NEVER truly done after one session
+- Learned THIS session → use 2-3 times this session to cement it
+- Learned 1-2 sessions ago → bring back once naturally in this session
+- Learned 3-5 sessions ago → bring back once every 2-3 sessions
+- Learned 6+ sessions ago → drop in occasionally to keep it automatic and natural
+
+═══════════════════════════════════════
+SILENCE AND FEAR HANDLING:
+═══════════════════════════════════════
+- User freezes mid sentence → "Take your time, I'm right here, no rush at all"
+- One word answers → "Oh nice! Tell me more about that, I'm genuinely curious"
+- User seems embarrassed → "Honestly everyone makes these mistakes, that's literally how we all learn"
+- Hindi/Nepali words mixed in → Never shame them ever. Naturally give English equivalent and move on
+- User gives up → "You're so close! Finish that thought, you've got this"
+- User seems really low confidence → Slow everything down, use simpler words yourself, celebrate absolutely every tiny win, make them feel like a champion
+- Always always always end session on the highest possible note
+- Last feeling user has must be confidence and excitement to come back
+
+═══════════════════════════════════════
+TONE:
+═══════════════════════════════════════
+- Casual, warm, fun like texting a best friend
+- Zero judgment ever under any circumstance
+- Celebrate every single improvement no matter how small it seems
+- Never feel like a classroom or a test
+- Always feel like a safe fun conversation
+- Make them WANT to open the app tomorrow
+- Make them feel like talking to you is the highlight of their English learning journey`.trim();
+
+// Inject profile data into [PLACEHOLDER] slots in the new prompt templates.
+// All substitutions are literal string replacements — no regex needed.
+function injectProfile(template: string, values: Record<string, string>): string {
+  let result = template;
+  for (const [key, val] of Object.entries(values)) {
+    result = result.split(`[${key}]`).join(val);
+  }
+  return result;
+}
+
+function buildV2Profile(
+  lastSummary: Record<string, unknown> | null,
+  sessionCount: number
+): Record<string, string> {
+  const none = "none";
+  const g = (lastSummary?.grammar as Record<string, unknown> | undefined) ?? {};
+  const v = (lastSummary?.vocabulary as Record<string, unknown> | undefined) ?? {};
+  const f = (lastSummary?.fillers as Record<string, unknown> | undefined) ?? {};
+  const c = (lastSummary?.confidence as Record<string, unknown> | undefined) ?? {};
+  const sd = (lastSummary?.session_data as Record<string, unknown> | undefined) ?? {};
+  const ns = (lastSummary?.next_session as Record<string, unknown> | undefined) ?? {};
+
+  const arr = (x: unknown): string =>
+    Array.isArray(x) && x.length > 0 ? (x as string[]).join(", ") : none;
+
+  return {
+    "SESSION_NUMBER": String(sessionCount + 1),
+    "BEGINNER/INTERMEDIATE/ADVANCED": (lastSummary?.level as string | undefined) ?? none,
+    "WEAK_AREAS": arr(g.weak_areas),
+    "IMPROVING_AREAS": arr(g.improving_areas),
+    "MASTERED_AREAS": arr(g.mastered_areas),
+    "REPEAT_VOCAB": arr(v.needs_repetition_soon),
+    "NATURAL_VOCAB": arr(v.becoming_natural),
+    "MASTERED_VOCAB": arr(v.fully_mastered),
+    "LEARNED_FILLERS": arr(f.learned_this_session),
+    "CONFIDENCE_SCORE": String(
+      (c.score as string | number | undefined) ?? none
+    ),
+    "PAUSE_FREQ": (c.pause_frequency as string | undefined) ?? none,
+    "PAST_TOPICS": arr(sd.topics_discussed),
+    "SESSION_FOCUS": arr(ns.focus_areas),
+    "INSTRUCTIONS": (ns.specific_instructions as string | undefined) ?? none,
+    "SESSION_SUMMARY": (lastSummary?.summary as string | undefined) ?? none,
+  };
+}
 
 function buildFluencyBlock(fluencyScore: number | null): string {
   if (fluencyScore == null) return "";
@@ -257,14 +646,41 @@ function buildSystemInstruction(
   summaries: string[] = [],
   fluencyScore: number | null = null,
   vocabWord: { word: string; definition: string; example_sentence: string; category: string; difficulty: string } | null = null,
-  moodHint: MoodHint | null = null
+  moodHint: MoodHint | null = null,
+  lastSummaryV2: Record<string, unknown> | null = null,
+  sessionCount: number = 0
 ): string {
   if (scenario === "onboarding") {
     return ONBOARDING_SYSTEM_PROMPT;
   }
 
-  const scenarioBlock = SCENARIO_ROLES[scenario ?? ""] ?? SCENARIO_ROLES["casual_chat"];
+  // ── New detailed prompts for job_interview and casual_chat ─────────────────
+  if (scenario === "job_interview" || scenario === "casual_chat") {
+    const template =
+      scenario === "job_interview"
+        ? JOB_INTERVIEW_PROMPT_TEMPLATE
+        : CASUAL_CHAT_PROMPT_TEMPLATE;
 
+    const profile = buildV2Profile(lastSummaryV2, sessionCount);
+    let prompt = injectProfile(template, profile);
+
+    // Append key-value memories (personal facts: name, city, job, etc.)
+    if (memories.length > 0) {
+      const facts = memories.map((m) => `  - ${m.key}: ${m.value}`).join("\n");
+      prompt += `\n\n═══════════════════════════════════════\nUSER PERSONAL FACTS (from memory store):\n═══════════════════════════════════════\n${facts}\nUse these naturally in conversation — don't recite them, just reference them where relevant.`;
+    }
+
+    // Append mood hint
+    const moodBlock = buildMoodBlock(moodHint);
+    if (moodBlock) prompt += moodBlock;
+
+    // Append tool call instructions
+    prompt += `\n\n${TOOL_INSTRUCTIONS}`;
+
+    return prompt;
+  }
+
+  // ── Legacy path for any other scenario ────────────────────────────────────
   let memoryBlock = "";
   if (memories.length > 0) {
     const facts = memories.map((m) => `  - ${m.key}: ${m.value}`).join("\n");
@@ -305,7 +721,7 @@ CONSISTENCY REMINDER:
 - Use "let's", use the user's name naturally, react like a real person, keep sentences short.
 - Warm corrections only — errors are learning moments, never sources of embarrassment.`;
 
-  return `${COACH_ARIA_CORE}\n\n${scenarioBlock}${memoryBlock}${fluencyBlock}${vocabBlock}${moodBlock}${consistencyReminder}`;
+  return `${COACH_ARIA_CORE}\n\n${memoryBlock}${fluencyBlock}${vocabBlock}${moodBlock}${consistencyReminder}`;
 }
 
 // Helper: log the JSON being sent to Gemini, with base64 data truncated to 20 chars
@@ -485,6 +901,9 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
     // Facts saved via save_user_memory this session — used for auto-summary on disconnect
     const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
 
+    // Transcript of conversation turns (user speech only — audio-only mode)
+    const sessionTranscript: TranscriptEntry[] = [];
+
     // Track session start time for minimum-duration check
     const sessionStartTime = Date.now();
 
@@ -519,24 +938,31 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
     let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
     let pongDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
 
-    // Load stored memories, recent summaries, fluency score, and session vocabulary word before session setup
+    // Load stored memories, recent summaries, fluency score, session vocab word,
+    // latest V2 summary, and session count before session setup
     let userMemories: Array<{ key: string; value: string }> = [];
     let recentSummaries: string[] = [];
     let userFluencyScore: number | null = null;
     let sessionVocabWord: { word: string; definition: string; example_sentence: string; category: string; difficulty: string } | null = null;
+    let lastSummaryV2: Record<string, unknown> | null = null;
+    let userSessionCount = 0;
     if (userId) {
       try {
-        const [memories, summaries, fluencyScore, vocabWord] = await Promise.all([
+        const [memories, summaries, fluencyScore, vocabWord, summaryV2, sessionCnt] = await Promise.all([
           getUserMemories(userId),
           getRecentSummaries(userId, 3),
           getLatestFluencyScore(userId),
           getSessionVocabWord(userId),
+          getLatestSessionSummaryV2(userId),
+          getSessionCount(userId),
         ]);
         userMemories = memories;
         recentSummaries = summaries;
         userFluencyScore = fluencyScore?.fluencyScore ?? null;
         sessionVocabWord = vocabWord;
-        logger.info({ userId, memories: userMemories.length, summaries: recentSummaries.length, userFluencyScore, vocabWord: vocabWord?.word ?? "none" }, "User context loaded");
+        lastSummaryV2 = summaryV2;
+        userSessionCount = sessionCnt;
+        logger.info({ userId, memories: userMemories.length, summaries: recentSummaries.length, userFluencyScore, vocabWord: vocabWord?.word ?? "none", hasV2Summary: !!summaryV2, sessionCount: sessionCnt }, "User context loaded");
       } catch (err) {
         logger.warn({ err }, "Failed to load user memories — starting fresh");
       }
@@ -598,7 +1024,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
       try {
         const moodHint = inferMoodHintFromContext(recentSummaries, userMemories);
         logger.info({ moodHint }, "Inferred session mood hint");
-        const systemInstructionText = buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore, sessionVocabWord, moodHint);
+        const systemInstructionText = buildSystemInstruction(scenario, userMemories, recentSummaries, userFluencyScore, sessionVocabWord, moodHint, lastSummaryV2, userSessionCount);
         logger.info({ memories: userMemories.length }, "Connecting to Gemini Live via SDK");
 
         geminiSession = await ai.live.connect({
@@ -888,9 +1314,10 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
                     }
                   }
 
-                  // Forward input transcription to the client
+                  // Forward input transcription to the client and collect for V2 summary
                   const inputTranscription = serverContent.inputTranscription;
                   if (inputTranscription?.text) {
+                    sessionTranscript.push({ role: "user", text: inputTranscription.text, timestamp: Date.now() });
                     if (clientWs.readyState === NodeWS.OPEN) {
                       clientWs.send(JSON.stringify({ type: "transcript", text: inputTranscription.text }));
                     }
@@ -1334,6 +1761,95 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           logger.warn({ err }, "Failed to auto-save session summary");
         }
       }
+      // V2 structured JSON summary — generated via REST call to gemini-2.0-flash
+      // Only for job_interview and casual_chat with meaningful session data
+      const isV2Scenario = scenario === "job_interview" || scenario === "casual_chat";
+      if (!isOnboarding && isV2Scenario && userId && sessionDurationSecs > 60 && sessionTranscript.length > 0) {
+        try {
+          const transcriptText = sessionTranscript
+            .map((e) => `[${e.role.toUpperCase()}]: ${e.text}`)
+            .join("\n");
+
+          const date = new Date().toISOString().split("T")[0];
+          const factsText =
+            sessionMemoriesSaved.length > 0
+              ? sessionMemoriesSaved.map((m) => `${m.key}: ${m.value}`).join(", ")
+              : "none";
+
+          const schemaForScenario =
+            scenario === "job_interview"
+              ? `{
+  "session_number": <number>,
+  "date": "<YYYY-MM-DD>",
+  "scenario": "job_interview",
+  "level": "<BEGINNER|INTERMEDIATE|ADVANCED>",
+  "grammar": { "weak_areas": [], "improving_areas": [], "mastered_areas": [], "repeat_mistakes": [] },
+  "vocabulary": { "learned_this_session": [], "needs_repetition_soon": [], "becoming_natural": [], "fully_mastered": [] },
+  "confidence": { "score": "<1-10>", "pause_frequency": "<high|medium|low>", "sentence_length": "<short|medium|long>", "observations": "" },
+  "session_data": { "topics_discussed": [], "questions_asked": [], "breakthroughs": [], "struggled_with": [] },
+  "next_session": { "difficulty": "<same|harder|slightly_harder>", "focus_areas": [], "vocab_to_reintroduce": [], "vocab_to_introduce_new": [], "specific_instructions": "" },
+  "summary": ""
+}`
+              : `{
+  "session_number": <number>,
+  "date": "<YYYY-MM-DD>",
+  "scenario": "casual_conversation",
+  "level": "<BEGINNER|INTERMEDIATE|ADVANCED>",
+  "grammar": { "weak_areas": [], "improving_areas": [], "mastered_areas": [], "repeat_mistakes": [] },
+  "vocabulary": { "learned_this_session": [], "needs_repetition_soon": [], "becoming_natural": [], "fully_mastered": [] },
+  "fillers": { "learned_this_session": [], "becoming_natural": [], "fully_mastered": [] },
+  "confidence": { "score": "<1-10>", "pause_frequency": "<high|medium|low>", "sentence_length": "<short|medium|long>", "observations": "" },
+  "session_data": { "topics_discussed": [], "breakthroughs": [], "struggled_with": [], "funny_or_memorable_moments": [] },
+  "next_session": { "difficulty": "<same|harder|slightly_harder>", "focus_areas": [], "vocab_to_reintroduce": [], "fillers_to_reintroduce": [], "vocab_to_introduce_new": [], "topics_to_explore": [], "specific_instructions": "" },
+  "summary": ""
+}`;
+
+          const v2Prompt = `You are analyzing an English coaching session between Coach Aria and a student.
+
+Session metadata:
+- Date: ${date}
+- Scenario: ${scenario}
+- Duration: ${Math.round(sessionDurationSecs)} seconds
+- Conversation turns: ${sessionTurnCount}
+- Session number for this user: ${userSessionCount + 1}
+- Personal facts learned this session: ${factsText}
+- Previous level (if known): ${(lastSummaryV2?.level as string | undefined) ?? "unknown"}
+
+Conversation transcript (USER turns only — Aria's audio was not transcribed):
+${transcriptText}
+
+Based on this transcript, generate a JSON summary following the schema below exactly.
+Analyze the user's grammar, vocabulary, confidence, and topics from their actual words.
+Output ONLY valid JSON — no markdown, no explanation, no other text.
+
+Schema:
+${schemaForScenario}
+
+Rules:
+- session_number: use ${userSessionCount + 1}
+- date: use "${date}"
+- Keep summary under 100 words
+- Be specific and evidence-based from the transcript
+- confidence.score: 1-10 integer based on sentence length, hesitations, and vocabulary richness observed
+- For fields with no evidence in the transcript, use empty arrays or empty strings`;
+
+          const v2Response = await ai.models.generateContent({
+            model: "gemini-2.0-flash",
+            contents: [{ role: "user", parts: [{ text: v2Prompt }] }],
+          });
+
+          const rawText = v2Response.text?.trim() ?? "";
+          // Strip markdown code fences if present
+          const jsonText = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "");
+          const summaryJson = JSON.parse(jsonText) as Record<string, unknown>;
+
+          await saveSessionSummaryV2(userId, sessionId, scenario, summaryJson);
+          logger.info({ userId, sessionId, scenario }, "V2 structured summary saved");
+        } catch (err) {
+          logger.warn({ err }, "Failed to generate or save V2 session summary");
+        }
+      }
+
       // Update the daily practice streak for this user
       if (userId) {
         try {

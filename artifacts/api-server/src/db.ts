@@ -183,7 +183,50 @@ export async function initDb(): Promise<void> {
     ADD COLUMN IF NOT EXISTS avatar_url TEXT
   `);
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS session_summaries_v2 (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      session_id VARCHAR(64),
+      scenario VARCHAR(50),
+      summary_json JSONB,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
   logger.info("DB tables ready");
+}
+
+export async function saveSessionSummaryV2(
+  userId: number,
+  sessionId: string,
+  scenario: string,
+  summaryJson: unknown
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO session_summaries_v2 (user_id, session_id, scenario, summary_json)
+     VALUES ($1, $2, $3, $4)`,
+    [userId, sessionId, scenario, JSON.stringify(summaryJson)]
+  );
+}
+
+export async function getLatestSessionSummaryV2(userId: number): Promise<Record<string, unknown> | null> {
+  const result = await pool.query<{ summary_json: Record<string, unknown> }>(
+    `SELECT summary_json FROM session_summaries_v2
+     WHERE user_id = $1
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [userId]
+  );
+  return result.rows[0]?.summary_json ?? null;
+}
+
+export async function getSessionCount(userId: number): Promise<number> {
+  const result = await pool.query<{ count: string }>(
+    `SELECT COUNT(*) as count FROM session_logs WHERE user_id = $1`,
+    [userId]
+  );
+  return parseInt(result.rows[0]?.count ?? "0", 10);
 }
 
 export type SignalScores = {
