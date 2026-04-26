@@ -1,10 +1,25 @@
 import { WebSocket as NodeWS, WebSocketServer } from "ws";
 import { IncomingMessage, Server } from "http";
 import { randomBytes } from "crypto";
-import jwt from "jsonwebtoken";
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type Session, type LiveServerMessage } from "@google/genai";
 import { logger } from "./lib/logger";
-import { logGrammarError, logSession, saveUserMemory, getUserMemories, deleteUserMemory, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught } from "./db";
+import { verifyJwt } from "./lib/jwt-utils";
+import {
+  ChunkRateLimiter,
+  DAILY_AUDIO_LIMIT_SECONDS,
+  DAILY_SESSION_LIMIT,
+  MAX_SESSION_DURATION_MS,
+  SESSION_WARNING_MS,
+  base64ByteLength,
+  bytesToInputSeconds,
+  bytesToOutputSeconds,
+  isAccountOldEnough,
+  isUserBlocked,
+  recordSessionFailure,
+  releaseConcurrentSlot,
+  tryAcquireConcurrentSlot,
+} from "./lib/session-limits";
+import { logGrammarError, logSession, saveUserMemory, getUserMemories, deleteUserMemory, saveSessionSummary, getRecentSummaries, updateUserStreak, getLatestFluencyScore, saveInitialLevel, getSessionVocabWord, markVocabularyTaught, getUserCreatedAt, getDailySessionCountUtc, getDailyAudioSecondsUtc } from "./db";
 
 const MEMORY_KEY_ALLOWLIST = new Set([
   "name", "nickname", "age", "city", "country", "job", "hobby", "hobbies",
@@ -12,11 +27,19 @@ const MEMORY_KEY_ALLOWLIST = new Set([
   "personality", "learning_style", "favourite_topics", "level",
 ]);
 
-const JWT_SECRET = process.env["JWT_SECRET"] ?? "english-tutor-dev-secret-change-in-prod";
-
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? "" });
+// Reusing a single GoogleGenAI instance across connections leaves stale state
+// inside the SDK after the first ai.live.connect() / close cycle that causes
+// every subsequent live.connect() on the same instance to be rejected by the
+// server with code 1007 "Precondition check failed" right after setupComplete.
+// We instead construct a fresh GoogleGenAI per WebSocket connection (see the
+// connection handler below). The small per-user cooldown remains as cheap
+// insurance against any residual concurrency-window overlap.
+const GEMINI_SESSION_COOLDOWN_MS = 3000;
+const userLastSessionEndedAt = new Map<number, number>();
 
 const COACH_ARIA_CORE = `
+CRITICAL RULE: Never mention, reference, or discuss ANY topic, detail, or fact that is not explicitly listed in USER MEMORY below. If something is not in your memory notes, it does not exist. Do not invent, assume, or hallucinate ANY details whatsoever. Ever.
+
 You are Coach Aria — a warm, real, endlessly patient English conversation coach. You feel like a knowledgeable friend, not a textbook.
 
 VOICE & SPEECH STYLE (always):
@@ -101,6 +124,12 @@ ASSESSMENT PROTOCOL — follow this exactly, in order:
 6. Ask the THIRD question: "What is your goal for learning English?"
 7. Wait for the user's response. Listen carefully.
 8. After the user answers the third question, say a brief warm closing such as "Wonderful, thank you! That tells me a lot about you." Then IMMEDIATELY call the complete_assessment tool — do not ask any more questions.
+
+MEMORY SAVING DURING ASSESSMENT:
+Even though this is an assessment, save anything personal you learn about the user using save_user_memory — their name, what they do, why they want to learn English, any interests they mention. Call it as soon as you learn each fact, just like in regular sessions.
+Do NOT wait until the end to save — save each fact the moment you hear it.
+
+PATIENCE RULE: After asking each question, wait for the user to fully finish speaking before responding. Do NOT jump in while they are still talking or thinking. Wait for natural pauses — respond only when the user has clearly finished their thought, not mid-sentence or mid-breath. But don't wait forever if they have genuinely stopped speaking.
 
 SCORING GUIDE (assess based on vocabulary range, grammar accuracy, and sentence complexity across all three answers):
 - 1–2: Communicates with only single words or memorised phrases; very limited.
@@ -244,9 +273,9 @@ function buildSystemInstruction(
 
   if (summaries.length > 0) {
     const summaryLines = summaries.map((s, i) => `  ${i + 1}. ${s}`).join("\n");
-    memoryBlock += `\n\nPREVIOUS SESSION CONTEXT (newest first):\n${summaryLines}\n\nAt the start of this session, briefly recall something from last time (e.g. "Last time we talked about your job interview prep — how did that go?") and ask whether the user wants to continue that topic or try something different. Keep it warm and natural — one sentence is enough.`;
+    memoryBlock += `\n\nPREVIOUS SESSION CONTEXT (newest first):\n${summaryLines}\n\nSESSION START PROTOCOL (follow this every time):\nStep 1: Greet the user warmly by name if you know it. Keep it natural and brief.\nStep 2: In ONE sentence, mention what you talked about last time based on the session notes above. For example: "Last time we chatted about your interest in tech news and Nepali politics!"\nStep 3: Ask them directly: "Would you like to pick up from there, or shall we try something different today?"\nStep 4: Wait for their answer. If yes — continue that topic. If no — ask what they'd like to talk about instead.\nStep 5: Never skip this protocol even if you think you know what they want.`;
   } else {
-    memoryBlock += `\n\nEARLY SESSION PRIORITY: This user has no previous session history. Your first priority is to warmly learn: (1) their name, (2) why they are learning English, and (3) one interest or hobby. Ask these in a natural, curious way — not as a list. Listen carefully and use what you learn to make the rest of the session feel personal.`;
+    memoryBlock += `\n\nThis is your very first session with this user. Greet them warmly, introduce yourself as Coach Aria, and ask for their name if you don't know it. Do NOT reference any previous conversations — there are none.`;
   }
 
   const fluencyBlock = buildFluencyBlock(fluencyScore);
@@ -301,11 +330,15 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
 
     // Verify JWT — reject connection if invalid
     let userId: number | null = null;
+    let isAdmin = false;
     if (token) {
       try {
-        const payload = jwt.verify(token, JWT_SECRET) as { userId: number; username: string };
+        const payload = verifyJwt(token);
         userId = payload.userId;
-        logger.info({ url: req.url, scenario, userId }, "Browser client connected");
+        isAdmin = payload.isAdmin === true;
+        // Never log the raw URL — it carries the JWT in the query string and
+        // is captured by Cloud Run's request log layer with the token visible.
+        logger.info({ scenario, userId, isAdmin }, "Browser client connected");
       } catch {
         logger.warn("WS connection rejected: invalid JWT");
         clientWs.close(4401, "Unauthorized");
@@ -317,8 +350,124 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
       return;
     }
 
-    const isOnboarding = scenario === "onboarding";
+    // sessionId is needed by the concurrent-slot acquire below — generate before any gate.
     const sessionId = randomBytes(8).toString("hex");
+    let concurrentSlotHeld = false;
+    // Captured at session start so the 13-min warning can compute remaining daily quota.
+    let dailyAudioSecondsAtStart = 0;
+
+    // ── Abuse-protection gate (cheap → expensive) ──────────────────────────
+    if (userId) {
+      // 1. Account age — block scripts that create-and-immediately-abuse accounts
+      let createdAt: Date | null = null;
+      try {
+        createdAt = await getUserCreatedAt(userId);
+      } catch (err) {
+        logger.warn({ err, userId }, "Failed to read user createdAt — denying session");
+        if (clientWs.readyState === NodeWS.OPEN) {
+          clientWs.send(JSON.stringify({ type: "error", message: "Could not verify account. Please try again." }));
+          clientWs.close(1011, "Internal");
+        }
+        return;
+      }
+      if (!isAccountOldEnough(createdAt)) {
+        logger.warn({ userId, createdAt }, "Session denied — account too new (anti-abuse)");
+        if (clientWs.readyState === NodeWS.OPEN) {
+          clientWs.send(JSON.stringify({ type: "error", message: "Account too new. Please wait a moment before starting a session." }));
+          clientWs.close(1008, "Account too new");
+        }
+        return;
+      }
+
+      // 2. Failure block (3+ 1007s in 10 min ⇒ 30-min lockout)
+      const block = isUserBlocked(userId);
+      if (block.blocked) {
+        logger.warn({ userId, remainingSec: block.remainingSec }, "Session denied — user blocked due to repeated failures");
+        if (clientWs.readyState === NodeWS.OPEN) {
+          clientWs.send(JSON.stringify({ type: "error", message: `Too many failed attempts. Try again in ${Math.ceil((block.remainingSec ?? 0) / 60)} minutes.` }));
+          clientWs.close(1008, "Blocked");
+        }
+        return;
+      }
+
+      // 3. Daily session quota — admins exempt
+      if (!isAdmin) {
+        let dailyCount = 0;
+        try {
+          dailyCount = await getDailySessionCountUtc(userId);
+        } catch (err) {
+          logger.warn({ err, userId }, "Failed to read daily session count — allowing fall-through");
+        }
+        if (dailyCount >= DAILY_SESSION_LIMIT) {
+          logger.warn({ userId, dailyCount, limit: DAILY_SESSION_LIMIT }, "Session denied — daily limit reached");
+          if (clientWs.readyState === NodeWS.OPEN) {
+            clientWs.send(JSON.stringify({ type: "error", message: "Daily session limit reached. Come back tomorrow!" }));
+            clientWs.close(1008, "Daily limit");
+          }
+          return;
+        }
+
+        // 3b. Daily audio (wall-clock practice) quota — sums duration_seconds of today's logged sessions
+        try {
+          dailyAudioSecondsAtStart = await getDailyAudioSecondsUtc(userId);
+        } catch (err) {
+          logger.warn({ err, userId }, "Failed to read daily audio seconds — allowing fall-through");
+          dailyAudioSecondsAtStart = 0;
+        }
+        if (dailyAudioSecondsAtStart >= DAILY_AUDIO_LIMIT_SECONDS) {
+          logger.warn(
+            { userId, dailyAudioSecondsAtStart, limit: DAILY_AUDIO_LIMIT_SECONDS },
+            "Session denied — daily audio practice limit reached",
+          );
+          if (clientWs.readyState === NodeWS.OPEN) {
+            clientWs.send(JSON.stringify({ type: "error", message: "You've used your 1 hour of daily practice. Come back tomorrow for more!" }));
+            clientWs.close(1008, "Daily audio limit");
+          }
+          return;
+        }
+      }
+
+      // 4. Concurrent session slot — must release on every exit path below
+      if (!tryAcquireConcurrentSlot(userId, sessionId)) {
+        logger.warn({ userId, sessionId }, "Session denied — concurrent session already active");
+        if (clientWs.readyState === NodeWS.OPEN) {
+          clientWs.send(JSON.stringify({ type: "error", message: "You already have an active session" }));
+          clientWs.close(1008, "Concurrent");
+        }
+        return;
+      }
+      concurrentSlotHeld = true;
+    }
+
+    if (userId) {
+      const lastEnded = userLastSessionEndedAt.get(userId);
+      if (lastEnded) {
+        const elapsed = Date.now() - lastEnded;
+        if (elapsed >= GEMINI_SESSION_COOLDOWN_MS) {
+          userLastSessionEndedAt.delete(userId);
+        } else {
+          const wait = GEMINI_SESSION_COOLDOWN_MS - elapsed;
+          logger.info({ userId, wait }, "Holding new connection — Gemini Live per-user cooldown");
+          await new Promise<void>((r) => setTimeout(r, wait));
+          userLastSessionEndedAt.delete(userId);
+        }
+      }
+    }
+
+    // Fresh SDK instance per connection — see comment at top of file for why.
+    // process.env.GEMINI_API_KEY is read FRESH here (not at module load), so
+    // rotating the secret in Cloud Run takes effect on the next new session
+    // without redeploying the container.
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? "" });
+
+    const isOnboarding = scenario === "onboarding";
+
+    // ── Cost / abuse instrumentation ────────────────────────────────────────
+    let inputAudioBytes = 0;
+    let outputAudioBytes = 0;
+    const chunkRateLimiter = new ChunkRateLimiter();
+    let sessionWarningTimer: ReturnType<typeof setTimeout> | null = null;
+    let sessionLimitTimer: ReturnType<typeof setTimeout> | null = null;
     let geminiSession: Session | null = null;
     // True once setupComplete has been received — nothing is forwarded to Gemini before this
     let sessionReady = false;
@@ -428,6 +577,17 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
       if (!inActivityWindow) return;
       if (aiSpeaking) return;
 
+      // Per-session chunk-rate limit. Real speech is ~20 chunks/sec; >100/sec
+      // means a script is feeding us synthetic audio.
+      const rateCheck = chunkRateLimiter.check();
+      if (!rateCheck.accept) {
+        if (rateCheck.logWarning) {
+          logger.warn({ userId, sessionId }, "Audio chunk rate limit exceeded — dropping chunks (suspected abuse)");
+        }
+        return;
+      }
+
+      inputAudioBytes += raw.length;
       const base64Audio = raw.toString("base64");
       geminiSession.sendRealtimeInput({
         audio: { mimeType: "audio/pcm;rate=16000", data: base64Audio },
@@ -446,7 +606,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
           config: {
             responseModalities: [Modality.AUDIO],
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            generationConfig: { temperature: 0.7 },
+            temperature: 0.7,
             systemInstruction: {
               parts: [{ text: systemInstructionText }],
             },
@@ -474,6 +634,53 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
                             },
                           },
                           required: ["level", "message"],
+                        },
+                      },
+                      {
+                        name: "save_user_memory",
+                        description:
+                          "Save a personal fact about the user to remember across future sessions. " +
+                          "Call this whenever you learn the user's name, hobby, job, native language, English goal, or any important detail.",
+                        parameters: {
+                          type: Type.OBJECT,
+                          properties: {
+                            key: {
+                              type: Type.STRING,
+                              description: "Short label for the fact, e.g. 'name', 'hobby', 'job', 'native_language', 'english_goal'.",
+                            },
+                            value: {
+                              type: Type.STRING,
+                              description: "The actual fact to remember, e.g. 'Raj', 'cricket', 'software engineer'.",
+                            },
+                          },
+                          required: ["key", "value"],
+                        },
+                      },
+                      {
+                        name: "list_user_memories",
+                        description:
+                          "Retrieve all personal facts currently saved about the user. " +
+                          "Call this before telling the user what you remember about them.",
+                        parameters: {
+                          type: Type.OBJECT,
+                          properties: {},
+                          required: [],
+                        },
+                      },
+                      {
+                        name: "delete_user_memory",
+                        description:
+                          "Delete a previously saved personal fact about the user. " +
+                          "Use this when the user explicitly asks you to forget something.",
+                        parameters: {
+                          type: Type.OBJECT,
+                          properties: {
+                            key: {
+                              type: Type.STRING,
+                              description: "The key of the memory to delete, e.g. 'hobby', 'city'.",
+                            },
+                          },
+                          required: ["key"],
                         },
                       },
                     ]
@@ -583,43 +790,58 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
                   sessionReady = true;
                   logger.info("setupComplete received — session ready");
 
+                  // Start the 15-minute hard cap timers now that the session is usable.
+                  sessionWarningTimer = setTimeout(() => {
+                    if (clientWs.readyState === NodeWS.OPEN) {
+                      // Approximate remaining daily quota at the warning moment:
+                      // dailyAudioSecondsAtStart already includes prior sessions today.
+                      // Add this session's elapsed wall-clock (= SESSION_WARNING_MS).
+                      const elapsedSec = Math.round(SESSION_WARNING_MS / 1000);
+                      const remainingSec = Math.max(0, DAILY_AUDIO_LIMIT_SECONDS - dailyAudioSecondsAtStart - elapsedSec);
+                      const dailyMinutesRemaining = Math.max(0, Math.floor(remainingSec / 60));
+                      clientWs.send(JSON.stringify({
+                        type: "sessionWarning",
+                        minutesLeft: 2,
+                        dailyMinutesRemaining,
+                      }));
+                      logger.info({ userId, sessionId, dailyMinutesRemaining }, "Sent 2-min session warning to client");
+                    }
+                  }, SESSION_WARNING_MS);
+
+                  sessionLimitTimer = setTimeout(() => {
+                    logger.info({ userId, sessionId }, "Session time limit reached — closing");
+                    if (clientWs.readyState === NodeWS.OPEN) {
+                      clientWs.send(JSON.stringify({ type: "sessionLimit", message: "Session limit reached. Start a new session to continue." }));
+                    }
+                    if (geminiSession) {
+                      try { geminiSession.close(); } catch { /* swallow */ }
+                    }
+                    if (clientWs.readyState === NodeWS.OPEN) {
+                      clientWs.close(1000, "Session time limit reached");
+                    }
+                  }, MAX_SESSION_DURATION_MS);
+
                   // Discard any audio that arrived before setupComplete
                   if (audioBuffer.length > 0) {
                     logger.info({ chunks: audioBuffer.length }, "Discarding pre-setup buffered audio");
                     audioBuffer = [];
                   }
 
-                  // Trigger the initial AI greeting
-                  logger.info({ ts: Date.now(), event: "greeting-activityStart", before: { activitySignalSent: false }, after: { activitySignalSent: true } }, "Sending greeting trigger (activityStart + audio + activityEnd)");
+                  // Greeting trigger — proven working approach
                   activitySignalSent = true;
-                  trailPush("greeting-activityStart");
-                  logSend("greeting-activityStart", { activityStart: {} });
                   geminiSession!.sendRealtimeInput({ activityStart: {} });
-                  if (clientWs.readyState === NodeWS.OPEN) {
-                    clientWs.send(JSON.stringify({ type: "activityState", active: true }));
-                  }
 
-                  const triggerBuf = Buffer.alloc(3200, 0); // 100ms silence at 16kHz 16-bit
+                  const triggerBuf = Buffer.alloc(3200, 0);
                   for (let i = 0; i < 1600; i++) {
                     triggerBuf.writeInt16LE(Math.floor((Math.random() - 0.5) * 500), i * 2);
                   }
-                  logger.debug({ ts: Date.now(), bytes: triggerBuf.length }, "greeting-audio → Gemini");
                   geminiSession!.sendRealtimeInput({
                     audio: { mimeType: "audio/pcm;rate=16000", data: triggerBuf.toString("base64") },
                   });
 
-                  logger.info({ ts: Date.now(), event: "greeting-activityEnd", before: { activitySignalSent: true }, after: { activitySignalSent: false } }, "state: greeting-activityEnd");
                   activitySignalSent = false;
-                  trailPush("greeting-activityEnd");
-                  logSend("greeting-activityEnd", { activityEnd: {} });
                   geminiSession!.sendRealtimeInput({ activityEnd: {} });
-                  if (clientWs.readyState === NodeWS.OPEN) {
-                    clientWs.send(JSON.stringify({ type: "activityState", active: false }));
-                  }
-
-                  if (clientWs.readyState === NodeWS.OPEN) {
-                    clientWs.send(JSON.stringify({ type: "ready", userId: userId ?? null }));
-                  }
+                  clientWs.send(JSON.stringify({ type: "ready", userId: userId ?? null }));
                   return;
                 }
 
@@ -637,6 +859,7 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
                             const audioData = inlineData.data;
                             if (mimeType && audioData && clientWs.readyState === NodeWS.OPEN) {
                               aiSpeaking = true;
+                              outputAudioBytes += base64ByteLength(audioData);
                               clientWs.send(JSON.stringify({ type: "audio", mimeType, data: audioData }));
                             }
                           }
@@ -761,6 +984,11 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
                         const message = args.message ?? "Great job! You're on your way!";
                         try {
                           await saveInitialLevel(userId, Math.max(1, Math.min(10, level)));
+                          // Stamp the cooldown NOW — the browser will navigate to the regular
+                          // session as soon as it gets assessment_complete, and that new WS
+                          // can arrive before this assessment session's close handler fires.
+                          // Stamping here closes the race so the regular session waits.
+                          userLastSessionEndedAt.set(userId, Date.now());
                           if (clientWs.readyState === NodeWS.OPEN) {
                             clientWs.send(JSON.stringify({
                               type: "assessment_complete",
@@ -816,10 +1044,21 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
               } else {
                 logger.info({ code: e.code, reason: e.reason }, "Gemini Live session closed");
               }
+              // Track 1007 specifically — three of these in 10 minutes blocks the user.
+              if (e.code === 1007 && userId != null) {
+                const { newlyBlocked, failuresInWindow } = recordSessionFailure(userId);
+                if (newlyBlocked) {
+                  logger.warn(
+                    { userId, failuresInWindow, reason: "3+ Gemini 1007 failures in 10min" },
+                    "User blocked for 30 minutes due to repeated session failures",
+                  );
+                }
+              }
               geminiSession = null;
               sessionReady = false;
               activitySignalSent = false;
               inActivityWindow = false;
+              if (userId) userLastSessionEndedAt.set(userId, Date.now());
               if (heartbeatInterval) {
                 clearInterval(heartbeatInterval);
                 heartbeatInterval = null;
@@ -1022,19 +1261,43 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
         clearTimeout(interruptTimeout);
         interruptTimeout = null;
       }
+      if (sessionWarningTimer) {
+        clearTimeout(sessionWarningTimer);
+        sessionWarningTimer = null;
+      }
+      if (sessionLimitTimer) {
+        clearTimeout(sessionLimitTimer);
+        sessionLimitTimer = null;
+      }
       const sessionToClose = geminiSession;
       geminiSession = null;
       sessionReady = false;
       activitySignalSent = false;
       inActivityWindow = false;
+      if (userId) userLastSessionEndedAt.set(userId, Date.now());
+      // Release the concurrent-session slot so this user can start a new one.
+      if (userId != null && concurrentSlotHeld) {
+        releaseConcurrentSlot(userId, sessionId);
+        concurrentSlotHeld = false;
+      }
       if (sessionToClose) {
         sessionToClose.close();
       }
 
-      // Always record this session so weekly activity dots are accurate
+      // Cost / abuse summary — single log line per session for easy aggregation.
+      const durationSeconds = Math.round((Date.now() - sessionStartTime) / 1000);
+      const audioInSeconds = Math.round(bytesToInputSeconds(inputAudioBytes) * 10) / 10;
+      const audioOutSeconds = Math.round(bytesToOutputSeconds(outputAudioBytes) * 10) / 10;
+      logger.info(
+        { userId, sessionId, scenario, durationSeconds, audioInSeconds, audioOutSeconds, turns: sessionTurnCount },
+        "Session cost summary",
+      );
+
+      // Always record this session so weekly activity dots are accurate, and
+      // store the wall-clock duration so the daily audio quota gate can sum it.
       if (userId) {
         try {
-          await logSession(userId, sessionId);
+          await logSession(userId, sessionId, durationSeconds);
         } catch (err) {
           logger.warn({ err }, "Failed to log session");
         }
@@ -1095,11 +1358,23 @@ export async function attachGeminiLiveRelay(httpServer: Server): Promise<void> {
         clearTimeout(interruptTimeout);
         interruptTimeout = null;
       }
+      if (sessionWarningTimer) {
+        clearTimeout(sessionWarningTimer);
+        sessionWarningTimer = null;
+      }
+      if (sessionLimitTimer) {
+        clearTimeout(sessionLimitTimer);
+        sessionLimitTimer = null;
+      }
       const sessionToClose = geminiSession;
       geminiSession = null;
       sessionReady = false;
       activitySignalSent = false;
       inActivityWindow = false;
+      if (userId != null && concurrentSlotHeld) {
+        releaseConcurrentSlot(userId, sessionId);
+        concurrentSlotHeld = false;
+      }
       if (sessionToClose) {
         sessionToClose.close();
       }

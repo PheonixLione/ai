@@ -1,0 +1,16 @@
+**/.git
+**/.gitignore
+**/node_modules
+**/.env
+**/.env.*
+**/dist
+**/tmp
+**/.local
+**/.cache
+**/.replit
+**/.replitignore
+**/replit.md
+**/attached_assets
+**/.claude
+**/CLAUDE.md
+**/*.log

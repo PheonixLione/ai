@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, useCallback } from "react";
+import { motion, AnimatePresence } from "motion/react";
 import Dashboard from "./Dashboard";
 import { StreakWidget, MilestoneToast, MILESTONES } from "./components/StreakWidget";
+import { VoiceOrb } from "./components/VoiceOrb";
+import { Button } from "./components/ui/Button";
+import { Input } from "./components/ui/Input";
+import { Card } from "./components/ui/Card";
+import { TopBanner } from "./components/ui/TopBanner";
+import { ThemeToggle } from "./components/ui/ThemeToggle";
+import { BottomNav, type NavKey } from "./components/ui/BottomNav";
 
 type SessionState = "idle" | "connecting" | "ready" | "listening" | "ai-speaking" | "error";
 
@@ -40,18 +48,22 @@ const SCENARIOS: Scenario[] = [
 ];
 
 const WS_PATH = "/api/ws/gemini-live";
+// In production, VITE_API_URL is injected at build time pointing at the API Cloud Run service.
+// In dev, falls back to the same host (Vite proxy handles /api routing).
+const API_ORIGIN = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "")
+  ?? `${window.location.protocol}//${window.location.host}`;
 
 function getApiBase(): string {
-  return `${window.location.protocol}//${window.location.host}`;
+  return API_ORIGIN;
 }
 
 function getWsUrl(scenario: string, token: string, vadThreshold?: number): string {
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const wsOrigin = API_ORIGIN.replace(/^http/, "ws"); // https→wss, http→ws
   const params = new URLSearchParams({ scenario, token });
   if (vadThreshold !== undefined) {
     params.set("vadThreshold", vadThreshold.toFixed(2));
   }
-  return `${proto}//${window.location.host}${WS_PATH}?${params.toString()}`;
+  return `${wsOrigin}${WS_PATH}?${params.toString()}`;
 }
 
 function downsampleBuffer(buffer: Float32Array, inputSampleRate: number, outputSampleRate: number): Float32Array {
@@ -93,19 +105,26 @@ function decodeGeminiAudio(base64Str: string): Float32Array {
 
 function CorrectionCard({ correction }: { correction: Correction }) {
   return (
-    <div className="animate-fade-slide-in bg-white/5 rounded-xl border border-white/10 p-4 space-y-2.5 backdrop-blur-sm">
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -8 }}
+      transition={{ duration: 0.22, ease: "easeOut" }}
+      className="bg-cream rounded-[var(--radius-md)] border border-line p-4 space-y-2.5"
+    >
       <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 text-red-400 font-bold text-base leading-none shrink-0">✗</span>
-        <p className="text-red-300/90 text-sm leading-snug">{correction.original}</p>
+        <span className="mt-0.5 text-error font-mono font-bold text-base leading-none shrink-0">✗</span>
+        <p className="text-stone text-sm leading-snug line-through decoration-error/40">{correction.original}</p>
       </div>
       <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 text-emerald-400 font-bold text-base leading-none shrink-0">✓</span>
-        <p className="text-emerald-300 text-sm font-medium leading-snug">{correction.corrected}</p>
+        <span className="mt-0.5 text-coffee font-mono font-bold text-base leading-none shrink-0">✓</span>
+        <p className="text-coffee text-sm font-medium leading-snug">{correction.corrected}</p>
       </div>
-      <span className="inline-block px-2.5 py-0.5 rounded-full text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium">
+      <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-mono uppercase tracking-wider bg-spark/30 text-coffee border border-spark/60">
         {correction.mistakeType}
       </span>
-    </div>
+    </motion.div>
   );
 }
 
@@ -146,104 +165,123 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, username: string) => v
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
-      {/* Background glows */}
-      <div className="absolute inset-0 pointer-events-none">
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
-        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
+    <div className="min-h-[100dvh] bg-bone text-coffee relative overflow-hidden flex flex-col">
+      {/* Theme toggle, top right */}
+      <div className="absolute top-4 right-4 z-20">
+        <ThemeToggle />
       </div>
 
-      <div className="relative z-10 w-full max-w-sm">
-        {/* Logo / title */}
-        <div className="text-center mb-8 space-y-2">
-          <div className="mx-auto w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-xl shadow-indigo-900/50 mb-4">
-            <svg className="w-7 h-7 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-            </svg>
-          </div>
-          <h1 className="text-3xl font-bold text-white tracking-tight">AI English Tutor</h1>
-          <p className="text-indigo-300/80 text-sm">Real-time voice coaching powered by Gemini</p>
-        </div>
+      {/* Decorative coral arc — pure aesthetic atmosphere, doesn't block clicks */}
+      <svg
+        className="absolute -bottom-32 -right-32 w-[28rem] h-[28rem] opacity-[0.12] pointer-events-none text-coral"
+        viewBox="0 0 400 400"
+        fill="none"
+        aria-hidden
+      >
+        <circle cx="200" cy="200" r="170" stroke="currentColor" strokeWidth="64" />
+      </svg>
 
-        {/* Card */}
-        <div className="bg-white/5 border border-white/10 rounded-2xl p-7 backdrop-blur-sm shadow-2xl">
-          {/* Tab toggle */}
-          <div className="flex rounded-xl bg-black/20 p-1 mb-6">
-            {(["login", "signup"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => { setMode(m); setError(""); }}
-                className={`flex-1 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${
-                  mode === m
-                    ? "bg-indigo-600 text-white shadow-md"
-                    : "text-white/50 hover:text-white/80"
-                }`}
-              >
-                {m === "login" ? "Log In" : "Sign Up"}
-              </button>
-            ))}
-          </div>
+      <div className="relative z-10 flex-1 flex items-center justify-center px-5 py-12">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, ease: "easeOut" }}
+          className="w-full max-w-[420px]"
+        >
+          {/* Wordmark */}
+          <header className="text-center mb-10">
+            <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-stone mb-3">
+              Coach Aria
+            </p>
+            <h1 className="font-display font-light text-[2.25rem] sm:text-[2.75rem] leading-[1.05] text-coffee tracking-tight">
+              English you can <em className="font-display italic text-coral" style={{ fontVariationSettings: '"opsz" 144' }}>feel</em>.
+            </h1>
+            <p className="mt-3 text-stone text-sm sm:text-base leading-relaxed">
+              A voice coach that listens, corrects gently, and remembers you.
+            </p>
+          </header>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-indigo-300/80 uppercase tracking-wide">Username</label>
-              <input
+          {/* Card */}
+          <Card className="p-6 sm:p-7 shadow-xl shadow-coral/[0.06]">
+            {/* Tab toggle — editorial underline style, not pill */}
+            <div className="flex gap-6 border-b border-line mb-6">
+              {(["login", "signup"] as const).map((m) => {
+                const isActive = mode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => { setMode(m); setError(""); }}
+                    className="relative pb-3 text-sm font-semibold transition-colors min-h-[44px]"
+                  >
+                    <span className={isActive ? "text-coffee" : "text-stone hover:text-coffee"}>
+                      {m === "login" ? "Log in" : "Create account"}
+                    </span>
+                    {isActive && (
+                      <motion.span
+                        layoutId="auth-tab-underline"
+                        className="absolute -bottom-[1px] left-0 right-0 h-[2px] bg-coral rounded-full"
+                        transition={{ type: "spring", stiffness: 500, damping: 35 }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-5">
+              <Input
+                label="Username"
                 type="text"
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="your_username"
+                placeholder="how should we call you?"
                 required
-                className="w-full px-4 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white placeholder-white/25 text-sm focus:outline-none focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 transition-all"
+                inputMode="text"
               />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-indigo-300/80 uppercase tracking-wide">Password</label>
-              <input
+              <Input
+                label="Password"
                 type="password"
                 autoComplete={mode === "signup" ? "new-password" : "current-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
                 required
-                className="w-full px-4 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white placeholder-white/25 text-sm focus:outline-none focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 transition-all"
+                hint={mode === "signup" ? "At least 8 characters" : undefined}
               />
-              {mode === "signup" && (
-                <p className="text-xs text-white/30">At least 6 characters</p>
-              )}
-            </div>
 
-            {error && (
-              <div className="px-4 py-2.5 rounded-xl bg-red-500/10 border border-red-500/25 text-red-300 text-sm animate-fade-slide-in">
-                {error}
-              </div>
-            )}
+              <AnimatePresence>
+                {error && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6, height: 0 }}
+                    animate={{ opacity: 1, y: 0, height: "auto" }}
+                    exit={{ opacity: 0, y: -6, height: 0 }}
+                    transition={{ duration: 0.2 }}
+                    className="px-4 py-3 rounded-[var(--radius-md)] bg-error/10 border border-error/30 text-error text-sm overflow-hidden"
+                  >
+                    {error}
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
+              <Button type="submit" size="lg" fullWidth loading={loading}>
+                {mode === "login" ? "Log in" : "Create account"}
+              </Button>
+            </form>
+          </Card>
+
+          <p className="text-center text-stone text-sm mt-6">
+            {mode === "login" ? "New here?" : "Already have an account?"}{" "}
             <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-600/50 text-white font-semibold rounded-xl shadow-lg shadow-indigo-900/40 transition-all duration-200 active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-transparent flex items-center justify-center gap-2"
+              type="button"
+              onClick={() => { setMode(mode === "login" ? "signup" : "login"); setError(""); }}
+              className="text-coral hover:text-coral-strong font-semibold transition-colors underline-offset-4 hover:underline"
             >
-              {loading ? (
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-              ) : (
-                mode === "login" ? "Log In" : "Create Account"
-              )}
+              {mode === "login" ? "Create one" : "Log in"}
             </button>
-          </form>
-        </div>
-
-        <p className="text-center text-white/25 text-xs mt-5">
-          {mode === "login" ? "Don't have an account?" : "Already have an account?"}{" "}
-          <button
-            type="button"
-            onClick={() => { setMode(mode === "login" ? "signup" : "login"); setError(""); }}
-            className="text-indigo-400 hover:text-indigo-300 font-medium transition-colors"
-          >
-            {mode === "login" ? "Sign up" : "Log in"}
-          </button>
-        </p>
+          </p>
+        </motion.div>
       </div>
     </div>
   );
@@ -285,6 +323,9 @@ export default function App() {
   const [milestoneStreak, setMilestoneStreak] = useState<number | null>(null);
   const [vadWarning, setVadWarning] = useState(false);
   const vadWarningTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [topBanner, setTopBanner] = useState<{ message: string; tone: "info" | "warning" | "error" } | null>(null);
+  const topBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showAudioPrompt, setShowAudioPrompt] = useState(false);
   const shownMilestonesRef = useRef<Set<number>>(new Set());
 
@@ -560,6 +601,7 @@ export default function App() {
     setVadWarning(false);
     setShowAudioPrompt(false);
     if (vadWarningTimerRef.current) { clearTimeout(vadWarningTimerRef.current); vadWarningTimerRef.current = null; }
+    if (sessionLimitTimerRef.current) { clearTimeout(sessionLimitTimerRef.current); sessionLimitTimerRef.current = null; }
     if (showError) {
       setSessionState("error");
       setStatusText(showError.message);
@@ -655,7 +697,7 @@ export default function App() {
           localStorage.setItem("auth_user_id", String(serverUserId));
         }
         setSessionState("ai-speaking");
-        setStatusText("Coach Aria is greeting you...");
+        setStatusText("AI is speaking...");
       } else if (type === "audio") {
         enqueueAiAudio(msg.data as string, msg.mimeType as string | undefined);
       } else if (type === "turnComplete") {
@@ -716,8 +758,29 @@ export default function App() {
         setVadWarning(true);
         if (vadWarningTimerRef.current) clearTimeout(vadWarningTimerRef.current);
         vadWarningTimerRef.current = setTimeout(() => setVadWarning(false), 8000);
+      } else if (type === "sessionWarning") {
+        const minutesLeft = (msg.minutesLeft as number) ?? 2;
+        const dailyMinutesRemaining = msg.dailyMinutesRemaining as number | undefined;
+        const text = dailyMinutesRemaining != null
+          ? `Session ending in ${minutesLeft} minutes. You have ${dailyMinutesRemaining} minutes of practice left today.`
+          : `Session ending in ${minutesLeft} minutes`;
+        setTopBanner({ message: text, tone: "warning" });
+        if (topBannerTimerRef.current) clearTimeout(topBannerTimerRef.current);
+        topBannerTimerRef.current = setTimeout(() => setTopBanner(null), 10000);
+      } else if (type === "sessionLimit") {
+        const message = (msg.message as string) ?? "Session limit reached. Start a new session to continue.";
+        setTopBanner({ message, tone: "warning" });
+        if (topBannerTimerRef.current) { clearTimeout(topBannerTimerRef.current); topBannerTimerRef.current = null; }
+        if (sessionLimitTimerRef.current) clearTimeout(sessionLimitTimerRef.current);
+        sessionLimitTimerRef.current = setTimeout(() => {
+          stopSession();
+          sessionLimitTimerRef.current = null;
+        }, 3000);
       } else if (type === "error") {
-        stopSession({ message: `Error: ${msg.message as string}` });
+        const message = (msg.message as string) ?? "Something went wrong";
+        setTopBanner({ message, tone: "error" });
+        if (topBannerTimerRef.current) { clearTimeout(topBannerTimerRef.current); topBannerTimerRef.current = null; }
+        stopSession({ message });
       }
     },
     [enqueueAiAudio, stopSession, fluencySignalsRef]
@@ -727,6 +790,9 @@ export default function App() {
     if (!token) return;
     try {
       fluencySignalsRef.current = { pauseMs: [], wordCounts: [], longWordCounts: [], lastActivityEndMs: null };
+      // Clear any leftover banner from a previous session so the user starts clean
+      if (topBannerTimerRef.current) { clearTimeout(topBannerTimerRef.current); topBannerTimerRef.current = null; }
+      setTopBanner(null);
       setSessionState("connecting");
       setStatusText("Connecting...");
 
@@ -847,7 +913,9 @@ export default function App() {
       let speechFrameCount = 0;
       let rmsUpdateCounter = 0;
       const SPEECH_THRESHOLD = 0.008;
-      const SILENCE_FRAMES_TO_END = 18; // ~900ms of silence before activityEnd (~50ms/frame)
+      const SILENCE_FRAMES_TO_END = scenarioOverride === "onboarding" ? 30 : 18;
+      // onboarding: ~1500ms silence before ending turn
+      // regular: ~900ms silence before ending turn
       const MIN_SPEECH_FRAMES = 6;      // user must speak ≥ ~300ms before activityEnd can fire
       let prevBargeInActive = false;
       let suppressedFrameCount = 0;
@@ -1128,65 +1196,73 @@ export default function App() {
   // ── Onboarding: Welcome ──
   if (screen === "onboarding" && onboardingStep === "welcome") {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
-        <div className="absolute inset-0 pointer-events-none">
-          <div className="absolute top-1/4 left-1/3 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
-          <div className="absolute bottom-1/4 right-1/3 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
-        </div>
+      <div className="min-h-[100dvh] bg-bone text-coffee relative overflow-hidden flex flex-col">
+        <div className="absolute top-4 right-4 z-20"><ThemeToggle /></div>
+        <svg
+          className="absolute -top-32 -left-32 w-[24rem] h-[24rem] opacity-[0.10] pointer-events-none text-coral"
+          viewBox="0 0 400 400" fill="none" aria-hidden
+        >
+          <circle cx="200" cy="200" r="170" stroke="currentColor" strokeWidth="48" />
+        </svg>
 
-        <div className="relative z-10 w-full max-w-md text-center space-y-8">
-          <div className="space-y-4">
-            <div className="mx-auto w-24 h-24 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-2xl shadow-indigo-900/60">
-              <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-              </svg>
-            </div>
-            <div>
-              <p className="text-indigo-400 text-sm font-medium uppercase tracking-widest mb-2">Meet your coach</p>
-              <h1 className="text-4xl font-bold text-white tracking-tight">Coach Aria</h1>
-              <p className="text-indigo-300/80 text-lg mt-2">Your personal AI English tutor</p>
-            </div>
-          </div>
-
-          <div className="bg-white/5 border border-white/10 rounded-2xl p-6 backdrop-blur-sm text-left space-y-4">
-            <p className="text-white/80 text-sm leading-relaxed">
-              Before we start, Aria will ask you <strong className="text-white">3 short questions</strong> to understand your current level. This takes about 2 minutes.
-            </p>
-            <ul className="space-y-2.5">
-              {[
-                "Tell me about yourself",
-                "What do you do every day?",
-                "What is your goal for learning English?",
-              ].map((q, i) => (
-                <li key={i} className="flex items-center gap-3">
-                  <span className="w-6 h-6 rounded-full bg-indigo-500/25 border border-indigo-400/40 text-indigo-300 text-xs font-bold flex items-center justify-center shrink-0">
-                    {i + 1}
-                  </span>
-                  <span className="text-white/70 text-sm">"{q}"</span>
-                </li>
-              ))}
-            </ul>
-            <p className="text-white/40 text-xs">
-              Aria will assess your fluency and personalise your learning path.
-            </p>
-          </div>
-
-          <button
-            onClick={() => {
-              setOnboardingStep("assessment");
-              startSession("onboarding");
-            }}
-            className="w-full py-4 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900"
+        <div className="relative z-10 flex-1 flex items-center justify-center px-5 py-12">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, ease: "easeOut" }}
+            className="w-full max-w-[440px] space-y-8"
           >
-            Start Assessment
-          </button>
+            <header className="text-center">
+              <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-stone mb-3">Meet your coach</p>
+              <h1 className="font-display font-light text-[3rem] sm:text-[3.5rem] leading-[0.95] tracking-tight">
+                <em className="font-display italic text-coral" style={{ fontVariationSettings: '"opsz" 144, "SOFT" 100' }}>Aria</em>
+              </h1>
+              <p className="mt-3 text-stone text-sm sm:text-base leading-relaxed max-w-sm mx-auto">
+                Your personal English coach. Warm, patient, and listening — always.
+              </p>
+            </header>
 
-          <button
-            onClick={handleLogout}
-            className="text-white/30 hover:text-white/60 text-xs transition-colors"
-          >
-            Log out
-          </button>
+            <Card className="p-6 shadow-lg shadow-coral/[0.05] space-y-5">
+              <p className="text-coffee text-[15px] leading-relaxed">
+                Aria will ask you <span className="font-semibold">3 short questions</span> to understand where you are. About <span className="font-mono">2 min</span>.
+              </p>
+              <ol className="space-y-3">
+                {[
+                  "Tell me about yourself",
+                  "What do you do every day?",
+                  "What is your goal for learning English?",
+                ].map((q, i) => (
+                  <li key={i} className="flex items-start gap-3">
+                    <span className="font-mono text-[11px] text-coral mt-1.5 w-5 shrink-0">0{i + 1}</span>
+                    <span className="font-display italic text-coffee text-[15px] leading-snug">"{q}"</span>
+                  </li>
+                ))}
+              </ol>
+              <p className="text-stone text-xs leading-relaxed pt-1 border-t border-line">
+                No judgement. No grammar correction during the assessment. Just you talking.
+              </p>
+            </Card>
+
+            <Button
+              size="lg"
+              fullWidth
+              onClick={() => {
+                setOnboardingStep("assessment");
+                startSession("onboarding");
+              }}
+            >
+              Start assessment
+            </Button>
+
+            <div className="text-center">
+              <button
+                onClick={handleLogout}
+                className="text-stone hover:text-coffee text-xs transition-colors min-h-[44px] px-4"
+              >
+                Log out
+              </button>
+            </div>
+          </motion.div>
         </div>
       </div>
     );
@@ -1194,92 +1270,50 @@ export default function App() {
 
   // ── Onboarding: Assessment ──
   if (screen === "onboarding" && onboardingStep === "assessment") {
-    const assessmentPulse = sessionState === "ai-speaking" ? 1.15 : 1 + micVolume * 0.35;
-    const assessmentActive = sessionState !== "idle" && sessionState !== "error";
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
-        {vadWarning && (
-          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-fade-slide-in">
-            <div className="flex items-center gap-3 px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-600/90 to-yellow-600/90 border border-amber-400/50 shadow-2xl shadow-amber-900/40 backdrop-blur-sm max-w-sm">
-              <span className="text-xl leading-none">🎙️</span>
-              <p className="text-white font-semibold text-sm leading-snug flex-1">
-                Microphone issue detected — your audio is still being sent. Try speaking again or check your mic if problems continue.
-              </p>
-              <button
-                onClick={() => setVadWarning(false)}
-                className="text-white/70 hover:text-white transition-colors shrink-0"
-                aria-label="Dismiss microphone warning"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-          </div>
-        )}
-        <div className="absolute inset-0 pointer-events-none">
-          <div className="absolute top-1/4 left-1/3 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
-          <div className="absolute bottom-1/4 right-1/3 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
-        </div>
+      <div className="min-h-[100dvh] bg-bone text-coffee relative overflow-hidden flex flex-col">
+        <TopBanner
+          message={topBanner?.message ?? null}
+          tone={topBanner?.tone}
+          onDismiss={() => {
+            if (topBannerTimerRef.current) { clearTimeout(topBannerTimerRef.current); topBannerTimerRef.current = null; }
+            setTopBanner(null);
+          }}
+        />
+        <TopBanner
+          message={vadWarning ? "Microphone issue detected — your audio is still being sent. Try speaking again or check your mic if problems continue." : null}
+          tone="warning"
+          onDismiss={() => setVadWarning(false)}
+        />
 
-        <div className="relative z-10 flex flex-col items-center gap-8 text-center">
-          <div className="space-y-1">
-            <p className="text-indigo-400 text-xs font-medium uppercase tracking-widest">Fluency Assessment</p>
-            <h2 className="text-2xl font-bold text-white">Coach Aria is listening</h2>
-          </div>
+        <div className="absolute top-4 right-4 z-20"><ThemeToggle /></div>
 
-          <div className="relative flex items-center justify-center w-48 h-48">
-            {assessmentActive && [0, 1, 2].map((i) => (
-              <div
-                key={i}
-                className="absolute rounded-full border border-indigo-400/30"
-                style={{
-                  width: `${100 + i * 24}px`,
-                  height: `${100 + i * 24}px`,
-                  animation: `ping ${1.2 + i * 0.4}s cubic-bezier(0, 0, 0.2, 1) infinite`,
-                  animationDelay: `${i * 0.2}s`,
-                  opacity: 0.4 - i * 0.1,
-                }}
-              />
-            ))}
-            <div
-              className="relative flex items-center justify-center w-28 h-28"
-              style={{ transform: `scale(${assessmentPulse})`, transition: "transform 0.08s ease-out" }}
-            >
-              <div className={`w-full h-full rounded-full flex items-center justify-center shadow-2xl ${
-                sessionState === "ai-speaking" ? "bg-gradient-to-br from-violet-500 to-indigo-600"
-                : sessionState === "listening" ? "bg-gradient-to-br from-emerald-500 to-teal-600"
-                : sessionState === "connecting" ? "bg-gradient-to-br from-amber-500 to-orange-600"
-                : "bg-gradient-to-br from-slate-600 to-slate-700"
-              }`}>
-                {sessionState === "connecting" && (
-                  <div className="w-8 h-8 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                )}
-                {sessionState === "listening" && (
-                  <svg className="w-12 h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-                  </svg>
-                )}
-                {sessionState === "ai-speaking" && (
-                  <div className="flex gap-1 items-end h-8">
-                    {[0, 1, 2, 3, 4].map((i) => (
-                      <div key={i} className="w-1.5 bg-white rounded-full"
-                        style={{ animation: "wave 1s ease-in-out infinite", animationDelay: `${i * 0.1}s`, height: "100%" }}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-center text-center gap-10 px-5 py-10">
           <div className="space-y-2">
-            <p className="text-indigo-200 text-sm min-h-[1.5rem]">{statusText}</p>
-            {assessmentActive && (
-              <div className="flex gap-1 items-center justify-center h-5">
-                {Array.from({ length: 16 }).map((_, i) => (
-                  <div key={i} className="w-0.5 rounded-full bg-indigo-400"
-                    style={{ height: `${4 + micVolume * 16}px`, opacity: 0.4 + micVolume * 0.6, transition: "height 0.08s ease-out" }}
+            <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-stone">Fluency assessment</p>
+            <h2 className="font-display italic text-2xl sm:text-3xl text-coffee" style={{ fontVariationSettings: '"opsz" 144' }}>
+              {sessionState === "listening" ? "I'm listening." :
+               sessionState === "ai-speaking" ? "Take your time…" :
+               sessionState === "connecting" ? "Setting things up…" :
+               "Coach Aria is listening"}
+            </h2>
+          </div>
+
+          <VoiceOrb state={sessionState} micVolume={micVolume} size={220} />
+
+          <div className="space-y-3 max-w-sm">
+            <p className="font-display italic text-lg text-coffee min-h-[1.75rem]">{statusText}</p>
+            {sessionState !== "idle" && sessionState !== "error" && (
+              <div className="flex gap-[3px] items-center justify-center h-5">
+                {Array.from({ length: 24 }).map((_, i) => (
+                  <span
+                    key={i}
+                    className="w-[2px] rounded-full bg-coral/70"
+                    style={{
+                      height: `${4 + micVolume * 18}px`,
+                      opacity: 0.3 + micVolume * 0.7,
+                      transition: "height 0.08s ease-out, opacity 0.08s ease-out",
+                    }}
                   />
                 ))}
               </div>
@@ -1287,38 +1321,23 @@ export default function App() {
           </div>
 
           {sessionState === "ai-speaking" && (
-            <button
-              onClick={interruptAi}
-              className="w-14 h-14 rounded-full bg-rose-600 hover:bg-rose-500 flex items-center justify-center shadow-xl transition-all active:scale-95"
-            >
-              <svg className="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
-              </svg>
-            </button>
+            <Button variant="danger" size="md" onClick={interruptAi} aria-label="Tap to interrupt">
+              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+              Interrupt
+            </Button>
           )}
 
-          <p className="text-white/30 text-xs">
-            {sessionState === "ai-speaking" ? "Tap to interrupt" : sessionState === "listening" ? "Speak naturally — pause when done" : ""}
-          </p>
-
           {(showSkipButton || sessionState === "error") && (
-            <div className="flex flex-col items-center gap-2 mt-2">
+            <div className="flex flex-col items-center gap-2">
               {showSkipButton && sessionState !== "error" && (
-                <p className="text-white/40 text-xs">Taking longer than expected?</p>
+                <p className="text-stone text-xs">Taking longer than expected?</p>
               )}
-              <button
-                onClick={skipAssessment}
-                className="px-5 py-2 rounded-full bg-white/10 hover:bg-white/20 text-white/70 hover:text-white text-sm font-medium transition-all active:scale-95 border border-white/10"
-              >
-                Skip Assessment
-              </button>
+              <Button variant="outline" size="md" onClick={skipAssessment}>
+                Skip assessment
+              </Button>
             </div>
           )}
         </div>
-        <style>{`
-          @keyframes wave { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
-          @keyframes ping { 0% { transform: scale(1); opacity: 0.4; } 75%, 100% { transform: scale(1.3); opacity: 0; } }
-        `}</style>
       </div>
     );
   }
@@ -1327,265 +1346,257 @@ export default function App() {
   if (screen === "onboarding" && onboardingStep === "result") {
     const level = assessmentResult?.level ?? 5;
     const message = assessmentResult?.message ?? "You're ready to start learning!";
+    const levelLabel =
+      level <= 3 ? "Beginner" :
+      level <= 5 ? "Elementary" :
+      level <= 7 ? "Intermediate" :
+      level <= 9 ? "Advanced" :
+      "Near-Native";
+
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-hidden px-4">
-        <div className="absolute inset-0 pointer-events-none">
-          <div className="absolute top-1/4 left-1/3 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
-          <div className="absolute bottom-1/4 right-1/3 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
-        </div>
+      <div className="min-h-[100dvh] bg-bone text-coffee relative overflow-hidden flex flex-col">
+        <div className="absolute top-4 right-4 z-20"><ThemeToggle /></div>
 
-        <div className="relative z-10 w-full max-w-sm text-center space-y-8">
-          <div className="space-y-2">
-            <p className="text-indigo-400 text-sm font-medium uppercase tracking-widest">
-              {assessmentSkipped ? "Starting Level Set" : "Assessment Complete"}
-            </p>
-            <h1 className="text-3xl font-bold text-white">Your Starting Level</h1>
-            {assessmentSkipped && (
-              <p className="text-white/50 text-sm">Don't worry — Aria will fine-tune this as you practice.</p>
-            )}
-          </div>
-
-          <div className="relative mx-auto w-40 h-40">
-            <div className="w-full h-full rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 flex flex-col items-center justify-center shadow-2xl shadow-indigo-900/60">
-              <span className="text-6xl font-extrabold text-white leading-none">{level}</span>
-              <span className="text-indigo-200/80 text-base font-medium">/ 10</span>
-            </div>
-            <div className="absolute inset-0 rounded-full border-2 border-indigo-400/30 animate-ping" style={{ animationDuration: "2s" }} />
-          </div>
-
-          <div className="bg-white/5 border border-white/10 rounded-2xl p-5 backdrop-blur-sm">
-            <p className="text-white text-base leading-relaxed">{message}</p>
-          </div>
-
-          <div className="space-y-4">
-            <div className="flex justify-center gap-1">
-              {Array.from({ length: 10 }).map((_, i) => (
-                <div
-                  key={i}
-                  className={`h-2 flex-1 rounded-full transition-all ${i < level ? "bg-indigo-500" : "bg-white/10"}`}
-                />
-              ))}
-            </div>
-            <p className="text-white/40 text-xs">
-              {level <= 3 ? "Beginner" : level <= 5 ? "Elementary" : level <= 7 ? "Intermediate" : level <= 9 ? "Advanced" : "Near-Native"}
-            </p>
-          </div>
-
-          <button
-            onClick={() => {
-              setScreen("app");
-              setOnboardingStep("welcome");
-              setAssessmentResult(null);
-              setAssessmentSkipped(false);
-            }}
-            className="w-full py-4 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900"
+        <div className="relative z-10 flex-1 flex items-center justify-center px-5 py-12">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, ease: "easeOut" }}
+            className="w-full max-w-[440px] text-center space-y-10"
           >
-            Start Learning
-          </button>
+            <header className="space-y-2">
+              <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-stone">
+                {assessmentSkipped ? "Starting level set" : "Assessment complete"}
+              </p>
+              <h1 className="font-display italic text-3xl text-coffee" style={{ fontVariationSettings: '"opsz" 144' }}>
+                Your starting level
+              </h1>
+              {assessmentSkipped && (
+                <p className="text-stone text-sm pt-1">Aria will fine-tune this as you practice.</p>
+              )}
+            </header>
+
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ delay: 0.1, type: "spring", stiffness: 200, damping: 22 }}
+              className="relative mx-auto"
+            >
+              <div className="font-display-soft text-coral leading-none flex items-baseline justify-center gap-2">
+                <span className="text-[8rem] sm:text-[10rem] font-light tabular-nums">{level}</span>
+                <span className="text-2xl text-stone font-mono">/10</span>
+              </div>
+            </motion.div>
+
+            <Card className="p-5">
+              <p className="font-display italic text-coffee text-lg leading-relaxed" style={{ fontVariationSettings: '"opsz" 144' }}>
+                {message}
+              </p>
+            </Card>
+
+            <div className="space-y-3">
+              <div className="flex justify-center gap-1.5">
+                {Array.from({ length: 10 }).map((_, i) => (
+                  <motion.div
+                    key={i}
+                    initial={{ scaleY: 0 }}
+                    animate={{ scaleY: 1 }}
+                    transition={{ delay: 0.4 + i * 0.04, duration: 0.18 }}
+                    className={`h-2 flex-1 rounded-full origin-center ${i < level ? "bg-coral" : "bg-line"}`}
+                  />
+                ))}
+              </div>
+              <p className="font-mono text-[11px] uppercase tracking-widest text-stone">{levelLabel}</p>
+            </div>
+
+            <Button
+              size="lg"
+              fullWidth
+              onClick={() => {
+                setScreen("app");
+                setOnboardingStep("welcome");
+                setAssessmentResult(null);
+                setAssessmentSkipped(false);
+              }}
+            >
+              Start learning
+            </Button>
+          </motion.div>
         </div>
       </div>
     );
   }
 
   const isActive = sessionState !== "idle";
-  const pulseScale = isActive ? (sessionState === "ai-speaking" ? 1.15 : 1 + micVolume * 0.35) : 1;
 
   const feedbackPanel = (
     <>
-      <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between shrink-0">
+      <div className="px-5 py-4 border-b border-line flex items-center justify-between shrink-0">
         <div>
-          <h2 className="text-white font-semibold text-sm">Session Feedback</h2>
-          <p className="text-indigo-400/70 text-xs mt-0.5">Grammar corrections in real-time</p>
+          <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Feedback</h2>
+          <p className="text-stone text-xs mt-0.5 font-sans">Gentle corrections, in real time</p>
         </div>
         <div className="flex items-center gap-2">
           {corrections.length > 0 && (
-            <span className="px-2 py-0.5 rounded-full bg-indigo-500/25 text-indigo-300 text-xs font-semibold border border-indigo-500/30">
+            <span className="px-2 py-1 rounded-full bg-spark/30 text-coffee text-[11px] font-mono font-semibold border border-spark/60">
               {corrections.length}
             </span>
           )}
           <button
             onClick={() => setShowMobileFeedback(false)}
-            className="md:hidden w-11 h-11 flex items-center justify-center rounded-full bg-white/10 text-white/60"
+            className="md:hidden w-11 h-11 flex items-center justify-center rounded-full bg-bone text-stone hover:text-coffee border border-line"
+            aria-label="Close feedback"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
           </button>
         </div>
       </div>
 
-      {correctionPrompt && (
-        <div className="mx-3 mt-3 px-4 py-3 rounded-xl bg-amber-500/15 border border-amber-400/40 animate-fade-slide-in">
-          <p className="text-amber-300 text-xs font-semibold uppercase tracking-wide mb-1.5">Repeat after me</p>
-          <p className="text-white text-sm font-medium leading-snug break-words">"{correctionPrompt.corrected}"</p>
-          <p className="text-amber-400/60 text-xs mt-1 line-through leading-snug break-words">"{correctionPrompt.original}"</p>
-        </div>
-      )}
+      <AnimatePresence>
+        {correctionPrompt && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.22 }}
+            className="mx-4 mt-4 px-4 py-3 rounded-[var(--radius-md)] bg-spark/20 border border-spark/60"
+          >
+            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-coffee/70 mb-2">Repeat after me</p>
+            <p className="font-display italic text-coffee text-base leading-snug break-words" style={{ fontVariationSettings: '"opsz" 144' }}>
+              "{correctionPrompt.corrected}"
+            </p>
+            <p className="text-stone text-xs mt-1 line-through leading-snug break-words font-sans">
+              "{correctionPrompt.original}"
+            </p>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {corrections.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-48 text-center gap-3">
-            <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center">
-              <svg className="w-6 h-6 text-indigo-400/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
+          <div className="flex flex-col items-center justify-center h-56 text-center gap-3">
+            <div className="w-12 h-12 rounded-full bg-bone border border-line flex items-center justify-center">
+              <svg className="w-5 h-5 text-stone" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586" />
               </svg>
             </div>
             <div>
-              <p className="text-white/40 text-sm font-medium">No corrections yet</p>
-              <p className="text-white/25 text-xs mt-1">Mistakes will appear here as you practice</p>
+              <p className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Nothing to correct yet</p>
+              <p className="text-stone text-xs mt-1 font-sans">Mistakes appear here as you practice</p>
             </div>
           </div>
         ) : (
-          corrections.map((c) => <CorrectionCard key={c.id} correction={c} />)
+          <AnimatePresence initial={false}>
+            {corrections.map((c) => <CorrectionCard key={c.id} correction={c} />)}
+          </AnimatePresence>
         )}
       </div>
     </>
   );
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-x-hidden overflow-y-auto">
+    <div className="min-h-[100dvh] bg-bone text-coffee flex flex-col md:flex-row relative overflow-x-hidden">
       {milestoneStreak !== null && (
         <MilestoneToast streak={milestoneStreak} onDismiss={() => setMilestoneStreak(null)} />
       )}
-      {vadWarning && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-fade-slide-in">
-          <div className="flex items-center gap-3 px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-600/90 to-yellow-600/90 border border-amber-400/50 shadow-2xl shadow-amber-900/40 backdrop-blur-sm max-w-sm">
-            <span className="text-xl leading-none">🎙️</span>
-            <p className="text-white font-semibold text-sm leading-snug flex-1">
-              Microphone issue detected — your audio is still being sent. Try speaking again or check your mic if problems continue.
-            </p>
-            <button
-              onClick={() => setVadWarning(false)}
-              className="text-white/70 hover:text-white transition-colors shrink-0"
-              aria-label="Dismiss microphone warning"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
+      <TopBanner
+        message={topBanner?.message ?? null}
+        tone={topBanner?.tone}
+        onDismiss={() => {
+          if (topBannerTimerRef.current) { clearTimeout(topBannerTimerRef.current); topBannerTimerRef.current = null; }
+          setTopBanner(null);
+        }}
+      />
+      <TopBanner
+        message={vadWarning ? "Microphone issue detected — your audio is still being sent. Try speaking again or check your mic if problems continue." : null}
+        tone="warning"
+        onDismiss={() => setVadWarning(false)}
+      />
 
-      <div className="absolute inset-0 pointer-events-none">
-        <div className="absolute top-1/4 left-1/4 w-64 md:w-96 h-64 md:h-96 bg-indigo-600/10 rounded-full blur-3xl" />
-        <div className="absolute bottom-1/4 right-1/4 w-64 md:w-96 h-64 md:h-96 bg-violet-600/10 rounded-full blur-3xl" />
-      </div>
+      {/* Decorative arc — bottom-left, low-opacity coral */}
+      <svg
+        className="absolute -bottom-32 -left-32 w-[28rem] h-[28rem] opacity-[0.06] pointer-events-none text-coral hidden sm:block"
+        viewBox="0 0 400 400" fill="none" aria-hidden
+      >
+        <circle cx="200" cy="200" r="170" stroke="currentColor" strokeWidth="48" />
+      </svg>
 
-      <div className="absolute top-3 right-3 md:top-4 md:right-4 z-20 flex items-center gap-2 md:gap-3">
+      {/* Top bar */}
+      <div className="absolute top-3 right-3 md:top-5 md:right-5 z-20 flex items-center gap-2">
         {authUsername && (
-          <span className="text-white/40 text-xs hidden sm:block">
+          <span className="hidden sm:inline-block font-mono text-[11px] uppercase tracking-widest text-stone mr-1">
             {authUsername}
           </span>
         )}
+        <ThemeToggle />
         {!isActive && (
-          <button
+          <Button
+            variant="soft"
+            size="sm"
             onClick={() => setScreen("dashboard")}
-            className="px-3 py-2 md:px-3.5 md:py-1.5 rounded-full bg-indigo-600/20 hover:bg-indigo-600/40 border border-indigo-500/30 hover:border-indigo-400/50 text-indigo-300 hover:text-indigo-200 text-xs font-medium transition-all duration-200 min-h-[44px] md:min-h-0 flex items-center gap-1.5"
+            className="hidden md:inline-flex"
+            leftIcon={
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
+              </svg>
+            }
           >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
-            </svg>
-            Dashboard
-          </button>
+            Progress
+          </Button>
         )}
-        <button
-          onClick={handleLogout}
-          className="px-3 py-2 md:px-3.5 md:py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/60 hover:text-white text-xs font-medium transition-all duration-200 min-h-[44px] md:min-h-0 flex items-center"
-        >
-          Log Out
-        </button>
+        <Button variant="ghost" size="sm" onClick={handleLogout} className="hidden md:inline-flex">Log out</Button>
       </div>
 
-      <div className="relative z-10 flex flex-col items-center justify-center flex-1 gap-6 md:gap-10 px-4 md:px-6 py-16 md:py-6 text-center min-w-0">
-        <div className="space-y-1 md:space-y-2 max-w-full px-2">
-          <h1 className="text-2xl md:text-4xl font-bold text-white tracking-tight">AI English Tutor</h1>
-          <p className="text-indigo-300 text-xs md:text-sm">Real-time voice conversation powered by Gemini</p>
-        </div>
+      {/* Hero column */}
+      <div className="relative z-10 flex flex-col items-center justify-center flex-1 gap-6 md:gap-9 px-5 md:px-8 pt-16 pb-24 md:py-10 text-center min-w-0">
+        <header className="space-y-1.5 max-w-full">
+          <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-stone">
+            {isActive ? "Live session" : "Coach Aria"}
+          </p>
+          <h1 className="font-display italic text-[1.65rem] md:text-3xl text-coffee leading-tight" style={{ fontVariationSettings: '"opsz" 144' }}>
+            {isActive
+              ? (sessionState === "listening" ? "I'm listening." :
+                 sessionState === "ai-speaking" ? "Take your time…" :
+                 sessionState === "connecting" ? "Setting things up…" :
+                 sessionState === "error" ? "Something went off." :
+                 "Ready when you are.")
+              : "What would you like to practise today?"}
+          </h1>
+        </header>
 
-        {isActive && (
-          <div className="relative flex items-center justify-center w-36 h-36 md:w-52 md:h-52">
-            {[0, 1, 2].map((i) => (
-              <div
-                key={i}
-                className="absolute rounded-full border border-indigo-400/30"
-                style={{
-                  width: `${100 + i * 24}px`,
-                  height: `${100 + i * 24}px`,
-                  animation: `ping ${1.2 + i * 0.4}s cubic-bezier(0, 0, 0.2, 1) infinite`,
-                  animationDelay: `${i * 0.2}s`,
-                  opacity: 0.4 - i * 0.1,
-                }}
-              />
-            ))}
+        {isActive && <VoiceOrb state={sessionState} micVolume={micVolume} size={220} />}
 
-            <div
-              className="relative flex items-center justify-center w-[90px] h-[90px] md:w-[120px] md:h-[120px]"
-              style={{ transform: `scale(${pulseScale})`, transition: "transform 0.08s ease-out" }}
-            >
-              <div className={`w-full h-full rounded-full flex items-center justify-center shadow-2xl ${
-                sessionState === "ai-speaking" ? "bg-gradient-to-br from-violet-500 to-indigo-600"
-                : sessionState === "listening" ? "bg-gradient-to-br from-emerald-500 to-teal-600"
-                : sessionState === "connecting" ? "bg-gradient-to-br from-amber-500 to-orange-600"
-                : sessionState === "error" ? "bg-gradient-to-br from-red-500 to-rose-600"
-                : "bg-gradient-to-br from-slate-600 to-slate-700"
-              }`}>
-                {sessionState === "connecting" && (
-                  <div className="w-7 h-7 md:w-8 md:h-8 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                )}
-                {sessionState === "listening" && (
-                  <svg className="w-10 h-10 md:w-12 md:h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-                  </svg>
-                )}
-                {sessionState === "ai-speaking" && (
-                  <div className="flex gap-1 items-end h-6 md:h-8">
-                    {[0, 1, 2, 3, 4].map((i) => (
-                      <div key={i} className="w-1.5 bg-white rounded-full"
-                        style={{ animation: "wave 1s ease-in-out infinite", animationDelay: `${i * 0.1}s`, height: "100%" }}
-                      />
-                    ))}
-                  </div>
-                )}
-                {sessionState === "error" && (
-                  <svg className="w-10 h-10 md:w-12 md:h-12 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-                  </svg>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="space-y-2 max-w-full px-2">
-          <p className="text-indigo-200 text-xs md:text-sm min-h-[1.5rem] transition-all duration-300 break-words">{statusText}</p>
+        <div className="space-y-2.5 max-w-md w-full">
+          <p className="text-stone text-sm md:text-base min-h-[1.5rem] leading-snug break-words font-sans">{statusText}</p>
           {isActive && sessionState !== "error" && (
-            <div className="flex gap-1 items-center justify-center h-6">
-              {Array.from({ length: 20 }).map((_, i) => (
-                <div key={i} className="w-0.5 rounded-full bg-indigo-400"
-                  style={{ height: `${4 + micVolume * 20}px`, opacity: 0.4 + micVolume * 0.6, transition: "height 0.08s ease-out, opacity 0.08s ease-out" }}
+            <div className="flex gap-[3px] items-center justify-center h-5">
+              {Array.from({ length: 28 }).map((_, i) => (
+                <span
+                  key={i}
+                  className="w-[2px] rounded-full bg-coral/60"
+                  style={{
+                    height: `${4 + micVolume * 18}px`,
+                    opacity: 0.3 + micVolume * 0.7,
+                    transition: "height 0.08s ease-out, opacity 0.08s ease-out",
+                  }}
                 />
               ))}
             </div>
           )}
-          {isActive && sessionState !== "error" && (
-            <div className="mx-auto max-w-xs rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-left font-mono text-xs leading-relaxed space-y-0.5">
-              <p className="text-white/50 mb-1 uppercase tracking-widest text-[10px]">Mic Debug</p>
+          {/* Mic-debug box only in dev — kept small and out of the way */}
+          {import.meta.env.DEV && isActive && sessionState !== "error" && (
+            <div className="mx-auto max-w-xs rounded-[var(--radius-md)] bg-cream border border-line px-3 py-2 text-left font-mono text-[11px] leading-relaxed space-y-0.5">
+              <p className="text-stone uppercase tracking-widest text-[9px]">Mic debug</p>
               <p>
-                <span className="text-white/50">RMS: </span>
-                <span className={micRmsDebug > 0.008 ? "text-green-400 font-bold" : "text-white/70"}>{micRmsDebug.toFixed(4)}</span>
-              </p>
-              <p>
-                <span className="text-white/50">Threshold: </span>
-                <span className="text-white/70">0.0080</span>
-              </p>
-              <p>
-                <span className="text-white/50">Status: </span>
-                <span className={micRmsDebug > 0.008 ? "text-green-400 font-bold" : "text-white/40"}>
-                  {micRmsDebug > 0.008 ? "VOICE DETECTED" : "silent"}
-                </span>
+                <span className="text-stone">RMS </span>
+                <span className={micRmsDebug > 0.008 ? "text-coral font-bold" : "text-coffee"}>{micRmsDebug.toFixed(4)}</span>
+                <span className="text-stone"> · threshold 0.0080</span>
               </p>
               {micRmsDebug === 0 && (
-                <p className="text-yellow-400/80 text-[10px] leading-tight pt-1 border-t border-white/10 mt-1">
-                  RMS is 0 — if your mic is active, try opening this app in a new browser tab instead of the Replit preview pane. Nested iframes can block mic audio.
+                <p className="text-amber text-[10px] leading-tight pt-1 border-t border-line mt-1">
+                  RMS is 0 — try opening the app in a new tab if you're in an embedded preview.
                 </p>
               )}
             </div>
@@ -1593,27 +1604,27 @@ export default function App() {
         </div>
 
         {!isActive && currentStreak > 0 && (
-          <div className="px-2">
-            <StreakWidget
-              currentStreak={currentStreak}
-              longestStreak={longestStreak}
-              weekActivity={weekActivity}
-            />
-          </div>
+          <StreakWidget
+            currentStreak={currentStreak}
+            longestStreak={longestStreak}
+            weekActivity={weekActivity}
+          />
         )}
 
         {!isActive && (
-          <div className="w-full max-w-sm space-y-3 px-2">
-
+          <div className="w-full max-w-md space-y-5">
             {/* Microphone test + device selector */}
-            <div className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2">
-              <p className="text-indigo-300/70 text-xs font-medium uppercase tracking-widest">Microphone</p>
-
+            <Card className="p-4 space-y-3">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone">Microphone</p>
+                {micTestStatus === "granted" && <span className="font-mono text-[10px] text-coral">Working</span>}
+                {micTestStatus === "denied" && <span className="font-mono text-[10px] text-error">Blocked</span>}
+              </div>
               {micDevices.length > 1 && (
                 <select
                   value={selectedMicId}
                   onChange={(e) => setSelectedMicId(e.target.value)}
-                  className="w-full rounded-lg bg-black/30 border border-white/10 text-white text-xs px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                  className="w-full rounded-[var(--radius-sm)] bg-bone border border-line text-coffee text-sm px-3 py-2 focus:outline-none focus:border-coral focus:ring-2 focus:ring-coral/20 min-h-[44px]"
                 >
                   <option value="">Default microphone</option>
                   {micDevices.map((d) => (
@@ -1623,181 +1634,236 @@ export default function App() {
                   ))}
                 </select>
               )}
-
-              <button
+              <Button
+                variant="outline"
+                size="sm"
+                fullWidth
                 onClick={testMicrophone}
                 disabled={micTestStatus === "testing"}
-                className="w-full py-2 rounded-lg bg-indigo-700/50 hover:bg-indigo-600/60 disabled:opacity-50 text-white text-xs font-medium transition-colors"
+                loading={micTestStatus === "testing"}
               >
-                {micTestStatus === "testing" ? "Testing…" : "Test Microphone"}
-              </button>
-
+                {micTestStatus === "testing" ? "Testing…" : "Test microphone"}
+              </Button>
               {micTestMessage && (
-                <p className={`text-xs break-words ${micTestStatus === "granted" ? "text-green-400" : micTestStatus === "denied" ? "text-red-400" : "text-indigo-300"}`}>
+                <p className={`text-xs leading-snug break-words ${micTestStatus === "granted" ? "text-coral" : micTestStatus === "denied" ? "text-error" : "text-stone"}`}>
                   {micTestMessage}
                 </p>
               )}
-            </div>
+            </Card>
 
-            <p className="text-indigo-300/80 text-xs font-medium uppercase tracking-widest text-center">Choose a scenario</p>
-            <div className="flex flex-col gap-2.5">
-              {SCENARIOS.map((s) => (
-                <button
-                  key={s.key}
-                  onClick={() => setSelectedScenario(s.key)}
-                  className={`w-full text-left px-4 py-4 md:py-3.5 rounded-xl border transition-all duration-200 active:scale-[0.98] focus:outline-none min-h-[56px] ${
-                    selectedScenario === s.key
-                      ? "bg-indigo-600/30 border-indigo-400/60 shadow-lg shadow-indigo-900/30"
-                      : "bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20"
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="text-xl leading-none shrink-0">{s.icon}</span>
-                    <div className="min-w-0 flex-1">
-                      <p className={`text-sm font-semibold leading-tight ${selectedScenario === s.key ? "text-indigo-200" : "text-white"}`}>
-                        {s.label}
-                      </p>
-                      <p className="text-xs text-white/40 mt-0.5 leading-snug break-words">{s.description}</p>
-                    </div>
-                    {selectedScenario === s.key && (
-                      <div className="ml-auto shrink-0 w-5 h-5 rounded-full bg-indigo-500 flex items-center justify-center">
-                        <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-                        </svg>
+            {/* Scenario picker — editorial cards, not pill toggles */}
+            <div className="space-y-3">
+              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone text-center">Choose a scenario</p>
+              <div className="space-y-2.5">
+                {SCENARIOS.map((s) => {
+                  const active = selectedScenario === s.key;
+                  return (
+                    <button
+                      key={s.key}
+                      onClick={() => setSelectedScenario(s.key)}
+                      className={`w-full text-left p-4 rounded-[var(--radius-md)] border transition-all duration-200 active:scale-[0.99] focus:outline-none min-h-[64px] ${
+                        active
+                          ? "bg-cream border-coral shadow-md shadow-coral/15"
+                          : "bg-cream border-line hover:border-coral/50"
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <span className="text-2xl leading-none shrink-0 mt-0.5" aria-hidden>{s.icon}</span>
+                        <div className="min-w-0 flex-1">
+                          <p className={`font-display italic text-base leading-tight ${active ? "text-coral" : "text-coffee"}`} style={{ fontVariationSettings: '"opsz" 144' }}>
+                            {s.label}
+                          </p>
+                          <p className="text-xs text-stone mt-1 leading-snug break-words font-sans">{s.description}</p>
+                        </div>
+                        {active && (
+                          <span className="ml-auto shrink-0 w-5 h-5 rounded-full bg-coral flex items-center justify-center mt-0.5">
+                            <svg className="w-3 h-3 text-bone" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                            </svg>
+                          </span>
+                        )}
                       </div>
-                    )}
-                  </div>
-                </button>
-              ))}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {selectedScenario && (
-              <button
-                onClick={() => startSession()}
-                className="w-full py-4 md:py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-full shadow-lg shadow-indigo-900/50 transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-400 focus:ring-offset-2 focus:ring-offset-slate-900 animate-fade-slide-in min-h-[48px]"
-              >
-                Start Training
-              </button>
-            )}
+            <AnimatePresence>
+              {selectedScenario && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 8 }}
+                  transition={{ duration: 0.22 }}
+                >
+                  <Button size="lg" fullWidth onClick={() => startSession()}>
+                    Start training
+                  </Button>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
 
+        {/* Active-session controls */}
         {isActive && (
-          <div className="flex flex-col items-center gap-3">
+          <div className="flex flex-col items-center gap-4">
             {sessionState === "ai-speaking" && (
-              <div className="flex items-center gap-4">
-                <div className="flex flex-col items-center gap-1">
+              <div className="flex items-end gap-6">
+                <div className="flex flex-col items-center gap-1.5">
                   <button
                     onClick={interruptAi}
                     onTouchEnd={(e) => { e.preventDefault(); interruptAi(); }}
-                    className="w-14 h-14 md:w-16 md:h-16 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none bg-rose-600 hover:bg-rose-500 ring-rose-400"
+                    aria-label="Stop Aria"
+                    className="w-16 h-16 rounded-full flex items-center justify-center bg-error text-bone shadow-lg shadow-error/25 transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-error focus:ring-offset-2 focus:ring-offset-bone select-none"
                   >
-                    <svg className="w-6 h-6 md:w-7 md:h-7 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
-                    </svg>
+                    <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
                   </button>
-                  <span className="text-[10px] text-rose-400/70 select-none">Stop</span>
+                  <span className="font-mono text-[10px] uppercase tracking-widest text-stone">Stop</span>
                 </div>
-                <div className="flex flex-col items-center gap-1">
+                <div className="flex flex-col items-center gap-1.5">
                   <button
                     onPointerDown={handleBargeInStart}
                     onPointerUp={handleBargeInEnd}
                     onPointerLeave={handleBargeInEnd}
                     onTouchStart={(e) => { e.preventDefault(); handleBargeInStart(); }}
                     onTouchEnd={(e) => { e.preventDefault(); handleBargeInEnd(); }}
-                    className="w-14 h-14 md:w-16 md:h-16 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none bg-teal-600 hover:bg-teal-500 ring-teal-400"
+                    aria-label="Hold to speak"
+                    className="w-16 h-16 rounded-full flex items-center justify-center bg-coral text-bone shadow-lg shadow-coral/25 transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-coral focus:ring-offset-2 focus:ring-offset-bone select-none"
                   >
-                    <svg className="w-6 h-6 md:w-7 md:h-7 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+                    <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
                     </svg>
                   </button>
-                  <span className="text-[10px] text-teal-400/70 select-none">Hold to speak</span>
+                  <span className="font-mono text-[10px] uppercase tracking-widest text-stone">Hold to speak</span>
                 </div>
               </div>
             )}
             {sessionState === "listening" && (
-              <button
-                onPointerDown={handleBargeInStart}
-                onPointerUp={handleBargeInEnd}
-                onPointerLeave={handleBargeInEnd}
-                onTouchStart={(e) => { e.preventDefault(); handleBargeInStart(); }}
-                onTouchEnd={(e) => { e.preventDefault(); handleBargeInEnd(); }}
-                className="w-16 h-16 md:w-20 md:h-20 rounded-full flex items-center justify-center shadow-xl transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 select-none bg-indigo-600 hover:bg-indigo-500 ring-indigo-400"
-              >
-                <svg className="w-7 h-7 md:w-8 md:h-8 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
-                </svg>
-              </button>
+              <div className="flex flex-col items-center gap-1.5">
+                <button
+                  onPointerDown={handleBargeInStart}
+                  onPointerUp={handleBargeInEnd}
+                  onPointerLeave={handleBargeInEnd}
+                  onTouchStart={(e) => { e.preventDefault(); handleBargeInStart(); }}
+                  onTouchEnd={(e) => { e.preventDefault(); handleBargeInEnd(); }}
+                  aria-label="Hold to speak"
+                  className="w-20 h-20 rounded-full flex items-center justify-center bg-coral text-bone shadow-xl shadow-coral/30 transition-all duration-150 active:scale-95 focus:outline-none focus:ring-2 focus:ring-coral focus:ring-offset-2 focus:ring-offset-bone select-none"
+                >
+                  <svg className="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+                  </svg>
+                </button>
+                <span className="font-mono text-[10px] uppercase tracking-widest text-stone">Hold to interrupt</span>
+              </div>
             )}
-            <p className="text-xs text-indigo-300/70 select-none">
-              {sessionState === "ai-speaking" ? "Stop Aria or hold to speak over her" : sessionState === "listening" ? "Speak naturally — pause when done" : "Connecting..."}
+            <p className="text-stone text-xs select-none">
+              {sessionState === "ai-speaking" ? "Stop Aria, or hold to speak over her" :
+               sessionState === "listening" ? "Speak naturally — pause when done" :
+               sessionState === "connecting" ? "Connecting…" : ""}
             </p>
-            {sessionState === "ai-speaking" && (
-              <p className="hidden md:block text-xs text-indigo-400/50 select-none">Press Space to stop</p>
-            )}
-            {sessionState === "listening" && (
-              <p className="text-xs text-indigo-400/50 select-none">Hold mic button to jump in</p>
-            )}
-            <button onClick={() => stopSession()}
-              className="px-8 py-4 md:py-3.5 bg-slate-700 hover:bg-slate-600 text-white font-semibold rounded-full shadow-lg transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 focus:ring-offset-slate-900 min-h-[48px]">
-              End Session
-            </button>
+            <Button variant="outline" size="md" onClick={() => stopSession()}>End session</Button>
           </div>
         )}
 
-        {sessionState === "error" && <p className="text-xs text-red-400/70 px-4 break-words max-w-full">{statusText}</p>}
+        {sessionState === "error" && (
+          <p className="text-xs text-error px-4 break-words max-w-md">{statusText}</p>
+        )}
       </div>
 
-      {showAudioPrompt && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-5 py-3 rounded-full bg-amber-500/90 backdrop-blur-sm shadow-lg shadow-amber-900/40 border border-amber-400/30 animate-fade-slide-in">
-          <svg className="w-4 h-4 text-amber-900 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072M12 9.75v4.5m0 0a2.25 2.25 0 100-4.5 2.25 2.25 0 000 4.5z" />
-          </svg>
-          <span className="text-sm font-semibold text-amber-950 whitespace-nowrap">Audio paused by browser</span>
-          <button
-            onClick={handleResumeAudio}
-            className="ml-1 px-3 py-1 rounded-full bg-amber-950 text-amber-100 text-xs font-bold hover:bg-amber-900 active:scale-95 transition-all focus:outline-none focus:ring-2 focus:ring-amber-300"
+      {/* Audio-paused-by-browser prompt */}
+      <AnimatePresence>
+        {showAudioPrompt && (
+          <motion.div
+            initial={{ opacity: 0, y: -16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -16 }}
+            transition={{ duration: 0.22 }}
+            className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 rounded-[var(--radius-md)] bg-cream border border-amber/60 shadow-lg max-w-sm"
           >
-            Tap to resume
-          </button>
-        </div>
-      )}
+            <svg className="w-4 h-4 text-amber shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15.536 8.464a5 5 0 010 7.072M12 9.75v4.5m0 0a2.25 2.25 0 100-4.5 2.25 2.25 0 000 4.5z" />
+            </svg>
+            <span className="text-sm font-sans text-coffee whitespace-nowrap">Audio paused</span>
+            <button
+              onClick={handleResumeAudio}
+              className="ml-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-coffee text-bone text-xs font-bold hover:opacity-90 active:scale-95 transition-all min-h-[32px]"
+            >
+              Tap to resume
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
+      {/* Feedback rail (desktop) + FAB sheet (mobile) */}
       {isActive && (
         <>
-          <div className="hidden md:flex relative z-10 w-80 xl:w-96 flex-col border-l border-white/10 bg-black/20 backdrop-blur-sm animate-fade-slide-in">
+          <motion.div
+            initial={{ x: 24, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            transition={{ duration: 0.3, ease: "easeOut" }}
+            className="hidden md:flex relative z-10 w-80 xl:w-96 flex-col border-l border-line bg-cream"
+          >
             {feedbackPanel}
-          </div>
+          </motion.div>
 
           <button
             onClick={() => setShowMobileFeedback(true)}
-            className="md:hidden fixed bottom-5 right-5 z-30 w-14 h-14 rounded-full bg-indigo-600 shadow-lg shadow-indigo-900/50 flex items-center justify-center active:scale-95 transition-transform"
+            aria-label="Open session feedback"
+            className="md:hidden fixed bottom-5 right-5 z-30 w-14 h-14 rounded-full bg-coffee text-bone shadow-lg shadow-coffee/30 flex items-center justify-center active:scale-95 transition-transform"
           >
-            <svg className="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192" />
             </svg>
             {corrections.length > 0 && (
-              <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-500 text-white text-xs font-bold flex items-center justify-center">
+              <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-coral text-bone text-[11px] font-mono font-bold flex items-center justify-center">
                 {corrections.length}
               </span>
             )}
           </button>
 
-          {showMobileFeedback && (
-            <div className="md:hidden fixed inset-0 z-40 flex flex-col">
-              <div className="flex-1 bg-black/40 backdrop-blur-sm" onClick={() => setShowMobileFeedback(false)} />
-              <div className="bg-slate-900 border-t border-white/10 rounded-t-2xl flex flex-col max-h-[70vh] animate-slide-up">
-                {feedbackPanel}
-              </div>
-            </div>
-          )}
+          <AnimatePresence>
+            {showMobileFeedback && (
+              <motion.div
+                className="md:hidden fixed inset-0 z-40 flex flex-col"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+              >
+                <motion.div
+                  className="flex-1 bg-coffee/40 backdrop-blur-sm"
+                  onClick={() => setShowMobileFeedback(false)}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                />
+                <motion.div
+                  className="bg-cream border-t border-line rounded-t-[var(--radius-lg)] flex flex-col max-h-[75vh]"
+                  initial={{ y: "100%" }}
+                  animate={{ y: 0 }}
+                  exit={{ y: "100%" }}
+                  transition={{ type: "spring", stiffness: 300, damping: 30 }}
+                >
+                  {feedbackPanel}
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </>
       )}
 
-      <style>{`
-        @keyframes wave { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
-        @keyframes ping { 0% { transform: scale(1); opacity: 0.4; } 75%, 100% { transform: scale(1.3); opacity: 0; } }
-      `}</style>
+      {/* Mobile bottom nav — only shown when not in a live session, since active session has its own controls */}
+      {!isActive && (
+        <BottomNav
+          active="session"
+          onChange={(next) => {
+            if (next === "progress" || next === "memory") {
+              setScreen("dashboard");
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

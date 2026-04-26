@@ -1,20 +1,13 @@
 import { Router } from "express";
-import jwt from "jsonwebtoken";
 import { pool } from "@workspace/db";
 import { getSessionSummaryCount, saveInitialLevel } from "../db";
 import { logger } from "../lib/logger";
-import { JWT_SECRET } from "./auth";
+import { extractUserIdFromAuthHeader } from "../lib/jwt-utils";
 
 const router = Router();
 
 function extractUserId(authHeader: string | undefined): number | null {
-  if (!authHeader?.startsWith("Bearer ")) return null;
-  try {
-    const payload = jwt.verify(authHeader.slice(7), JWT_SECRET) as { userId: number };
-    return payload.userId;
-  } catch {
-    return null;
-  }
+  return extractUserIdFromAuthHeader(authHeader);
 }
 
 router.get("/onboarding-status", async (req, res) => {

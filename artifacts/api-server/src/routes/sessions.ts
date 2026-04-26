@@ -1,35 +1,36 @@
 import { Router } from "express";
-import jwt from "jsonwebtoken";
+import { timingSafeEqual } from "crypto";
 import { logger } from "../lib/logger";
 import { saveSessionFluency, getMostRecentSessionId, getFluencyScoreDistribution } from "../db";
-import { JWT_SECRET } from "./auth";
+import { extractUserIdFromAuthHeader, verifyJwt } from "../lib/jwt-utils";
 
 const router = Router();
 
 const ADMIN_SECRET = process.env["ADMIN_SECRET"] ?? null;
+const ADMIN_SECRET_BUF = ADMIN_SECRET ? Buffer.from(ADMIN_SECRET, "utf8") : null;
 
 if (!ADMIN_SECRET) {
   logger.warn("ADMIN_SECRET is not set — secret-header access to admin endpoints is disabled");
 }
 
 function extractUserId(authHeader: string | undefined): number | null {
-  if (!authHeader?.startsWith("Bearer ")) return null;
-  try {
-    const payload = jwt.verify(authHeader.slice(7), JWT_SECRET) as { userId: number };
-    return payload.userId;
-  } catch {
-    return null;
-  }
+  return extractUserIdFromAuthHeader(authHeader);
+}
+
+function constantTimeEqualsAdmin(provided: string | undefined): boolean {
+  if (!ADMIN_SECRET_BUF || !provided) return false;
+  const providedBuf = Buffer.from(provided, "utf8");
+  if (providedBuf.length !== ADMIN_SECRET_BUF.length) return false;
+  return timingSafeEqual(providedBuf, ADMIN_SECRET_BUF);
 }
 
 function isAdminRequest(authHeader: string | undefined, adminHeader: string | undefined): boolean {
-  if (ADMIN_SECRET && adminHeader && adminHeader === ADMIN_SECRET) {
+  if (constantTimeEqualsAdmin(adminHeader)) {
     return true;
   }
   if (!authHeader?.startsWith("Bearer ")) return false;
   try {
-    const payload = jwt.verify(authHeader.slice(7), JWT_SECRET) as { userId: number; isAdmin?: boolean };
-    return payload.isAdmin === true;
+    return verifyJwt(authHeader.slice(7)).isAdmin === true;
   } catch {
     return false;
   }

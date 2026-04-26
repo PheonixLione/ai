@@ -1,8 +1,7 @@
 import { Router } from "express";
-import jwt from "jsonwebtoken";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger";
-import { JWT_SECRET } from "./auth";
+import { extractUserIdFromAuthHeader } from "../lib/jwt-utils";
 import { getLatestFluencyScore, getEarliestFluencyScore, getFluencyHistory, getUserMemories, saveUserMemory, deleteUserMemory } from "../db";
 
 const MEMORY_KEY_ALLOWLIST = new Set([
@@ -10,6 +9,9 @@ const MEMORY_KEY_ALLOWLIST = new Set([
   "goal", "english_goal", "native_language", "interests", "family",
   "personality", "learning_style", "favourite_topics", "level",
 ]);
+
+const SUMMARIES_PAGE_LIMIT = 100;
+const MEMORY_VALUE_MAX_LEN = 1000;
 
 const router = Router();
 
@@ -42,13 +44,7 @@ function sanitizeTimezone(tz: unknown): string {
 }
 
 function extractUserId(authHeader: string | undefined): number | null {
-  if (!authHeader?.startsWith("Bearer ")) return null;
-  try {
-    const payload = jwt.verify(authHeader.slice(7), JWT_SECRET) as { userId: number };
-    return payload.userId;
-  } catch {
-    return null;
-  }
+  return extractUserIdFromAuthHeader(authHeader);
 }
 
 router.get("/dashboard", async (req, res) => {
@@ -64,8 +60,8 @@ router.get("/dashboard", async (req, res) => {
     const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, wordsLearnedResult, streakResult, weekActivityResult, activityHistoryResult, latestFluencyScore, earliestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
       pool.query<{ id: number; summary: string; created_at: string }>(
         `SELECT id, summary, created_at FROM session_summaries
-         WHERE user_id = $1 ORDER BY created_at DESC`,
-        [userId]
+         WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+        [userId, SUMMARIES_PAGE_LIMIT]
       ),
       pool.query<{ mistake_type: string; count: string }>(
         `SELECT mistake_type, COUNT(*) AS count
@@ -187,8 +183,8 @@ router.get("/memories/summaries", async (req, res) => {
   if (!userId) { res.status(401).json({ error: "Unauthorized" }); return; }
   try {
     const result = await pool.query<{ id: number; summary: string; created_at: string }>(
-      `SELECT id, summary, created_at FROM session_summaries WHERE user_id = $1 ORDER BY created_at DESC`,
-      [userId]
+      `SELECT id, summary, created_at FROM session_summaries WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [userId, SUMMARIES_PAGE_LIMIT]
     );
     res.json({ summaries: result.rows });
   } catch (err) {
@@ -237,6 +233,9 @@ router.put("/memories/:key", async (req, res) => {
   const value = (req.body as Record<string, unknown>)?.value;
   if (!key || typeof value !== "string" || !value.trim()) {
     res.status(400).json({ error: "Invalid key or value" }); return;
+  }
+  if (value.length > MEMORY_VALUE_MAX_LEN) {
+    res.status(400).json({ error: `value must be ${MEMORY_VALUE_MAX_LEN} characters or fewer` }); return;
   }
   if (!MEMORY_KEY_ALLOWLIST.has(key)) {
     res.status(400).json({ error: "Key not in allowlist" }); return;

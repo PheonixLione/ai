@@ -1,0 +1,30 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git check-ignore *)",
+      "Bash(pnpm install *)",
+      "Bash(pnpm --filter @workspace/api-server exec tsc --noEmit)",
+      "Bash(pnpm --filter @workspace/english-tutor exec tsc --noEmit)",
+      "Bash(echo \"EXIT=$?\")",
+      "Bash(gcloud logging read *)",
+      "Bash(docker build *)",
+      "Bash(docker push *)",
+      "Bash(gcloud run *)",
+      "Bash(curl *)",
+      "Bash(gcloud auth *)",
+      "Bash(gcloud beta *)",
+      "Bash(gcloud services *)",
+      "Bash(npx tsc *)",
+      "Bash(echo \"API_HEALTH=$\\(curl -sS https://aria-api-1070326192395.us-central1.run.app/api/healthz\\)\")",
+      "Bash(echo \"WEB_STATUS=$\\(curl -sS -o /dev/null -w '%{http_code}' https://aria-frontend-1070326192395.us-central1.run.app/\\)\")",
+      "Bash(echo \"API: $\\(curl -sS https://aria-api-1070326192395.us-central1.run.app/api/healthz\\)\")",
+      "Bash(echo \"WEB: HTTP $\\(curl -sS -o /dev/null -w '%{http_code}' https://aria-frontend-1070326192395.us-central1.run.app/\\)\")",
+      "Bash(npx --prefix artifacts/api-server tsc -p artifacts/api-server/tsconfig.json --noEmit)",
+      "Bash(npx --prefix artifacts/english-tutor tsc -p artifacts/english-tutor/tsconfig.json --noEmit)",
+      "Bash(echo \"WEB_HTTP=$\\(curl -sS -o /dev/null -w '%{http_code}' https://aria-frontend-1070326192395.us-central1.run.app/\\)\")",
+      "mcp__plugin_context7_context7__resolve-library-id",
+      "mcp__plugin_context7_context7__query-docs",
+      "Bash(git add *)"
+    ]
+  }
+}

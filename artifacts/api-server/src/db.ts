@@ -86,6 +86,11 @@ export async function initDb(): Promise<void> {
   `);
 
   await pool.query(`
+    ALTER TABLE session_logs
+    ADD COLUMN IF NOT EXISTS duration_seconds INTEGER
+  `);
+
+  await pool.query(`
     ALTER TABLE users
     ADD COLUMN IF NOT EXISTS initial_level INTEGER
   `);
@@ -299,12 +304,29 @@ export async function getMostRecentSessionId(userId: number): Promise<number | n
   return result.rows[0]?.id ?? null;
 }
 
-export async function logSession(userId: number, sessionId: string): Promise<void> {
-  await pool.query(
-    `INSERT INTO session_logs (user_id, session_id) VALUES ($1, $2)`,
-    [userId, sessionId]
+export async function logSession(userId: number, sessionId: string, durationSeconds?: number): Promise<void> {
+  if (durationSeconds != null) {
+    await pool.query(
+      `INSERT INTO session_logs (user_id, session_id, duration_seconds) VALUES ($1, $2, $3)`,
+      [userId, sessionId, Math.max(0, Math.round(durationSeconds))]
+    );
+  } else {
+    await pool.query(
+      `INSERT INTO session_logs (user_id, session_id) VALUES ($1, $2)`,
+      [userId, sessionId]
+    );
+  }
+  logger.info({ userId, sessionId, durationSeconds }, "Session logged");
+}
+
+export async function getDailyAudioSecondsUtc(userId: number): Promise<number> {
+  const result = await pool.query<{ total: string | null }>(
+    `SELECT COALESCE(SUM(duration_seconds), 0) AS total FROM session_logs
+     WHERE user_id = $1
+       AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')`,
+    [userId]
   );
-  logger.info({ userId, sessionId }, "Session logged");
+  return parseInt(result.rows[0]?.total ?? "0", 10);
 }
 
 export async function getSessionVocabWord(userId: number): Promise<{
@@ -474,6 +496,25 @@ export async function saveInitialLevel(userId: number, level: number): Promise<v
 export async function getSessionSummaryCount(userId: number): Promise<number> {
   const result = await pool.query<{ count: string }>(
     `SELECT COUNT(*) AS count FROM session_summaries WHERE user_id = $1`,
+    [userId]
+  );
+  return parseInt(result.rows[0]?.count ?? "0", 10);
+}
+
+export async function getUserCreatedAt(userId: number): Promise<Date | null> {
+  const result = await pool.query<{ created_at: string }>(
+    `SELECT created_at FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (result.rows.length === 0) return null;
+  return new Date(result.rows[0].created_at);
+}
+
+export async function getDailySessionCountUtc(userId: number): Promise<number> {
+  const result = await pool.query<{ count: string }>(
+    `SELECT COUNT(*) AS count FROM session_logs
+     WHERE user_id = $1
+       AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')`,
     [userId]
   );
   return parseInt(result.rows[0]?.count ?? "0", 10);

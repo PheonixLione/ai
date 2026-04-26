@@ -1,41 +1,29 @@
 import { useEffect, useState, useCallback } from "react";
+import { motion, AnimatePresence } from "motion/react";
 import { StreakWidget } from "./components/StreakWidget";
 import { ActivityHeatmap } from "./components/ActivityHeatmap";
+import { Card } from "./components/ui/Card";
+import { Button } from "./components/ui/Button";
+import { ThemeToggle } from "./components/ui/ThemeToggle";
+import { BottomNav } from "./components/ui/BottomNav";
+
+const API_ORIGIN = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "")
+  ?? `${window.location.protocol}//${window.location.host}`;
 
 function getApiBase(): string {
-  return `${window.location.protocol}//${window.location.host}`;
+  return API_ORIGIN;
 }
 
-type SessionRow = {
-  id: number;
-  summary: string;
-  created_at: string;
-};
-
-type MistakeType = {
-  mistakeType: string;
-  count: number;
-};
-
-type RecentError = {
-  original_text: string;
-  corrected_text: string;
-  mistake_type: string;
-  created_at: string;
-};
-
-type FluencyPoint = {
-  date: string;
-  score: number;
-};
-
+type SessionRow = { id: number; summary: string; created_at: string };
+type MistakeType = { mistakeType: string; count: number };
+type RecentError = { original_text: string; corrected_text: string; mistake_type: string; created_at: string };
+type FluencyPoint = { date: string; score: number };
 type ActivityDay = { date: string; count: number };
 type FluencyBreakdown = {
   pace: number | null;
   sentenceLength: number | null;
   vocabulary: number | null;
 };
-
 type DashboardData = {
   totalSessions: number;
   totalCorrections: number;
@@ -54,88 +42,74 @@ type DashboardData = {
   fluencyBreakdown: FluencyBreakdown | null;
 };
 
+type TabKey = "overview" | "sessions" | "mistakes" | "memory";
+
 function formatDate(iso: string): string {
   const d = new Date(iso);
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-function StatCard({ label, value, icon }: { label: string; value: string | number; icon: React.ReactNode }) {
+// ─────────────────────────────────────────────────────────────────────────────
+// Cards & widgets
+// ─────────────────────────────────────────────────────────────────────────────
+
+function StatCard({ label, value }: { label: string; value: string | number }) {
   return (
-    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 flex items-center gap-4">
-      <div className="w-11 h-11 rounded-xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center shrink-0 text-indigo-300">
-        {icon}
-      </div>
-      <div className="min-w-0">
-        <p className="text-2xl font-bold text-white leading-none">{value}</p>
-        <p className="text-xs text-indigo-300/70 mt-1 font-medium">{label}</p>
-      </div>
-    </div>
+    <Card className="p-4 sm:p-5">
+      <p className="font-display-soft font-light text-[2.25rem] sm:text-[2.5rem] leading-none text-coral tabular-nums">
+        {value}
+      </p>
+      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone mt-2">{label}</p>
+    </Card>
   );
 }
 
 function FluencyCard({ score, earliestScore }: { score: number; earliestScore: number | null }) {
   const pct = ((score - 1) / 9) * 100;
-  const label =
-    score <= 3 ? "Beginner" :
-    score <= 6 ? "Intermediate" :
-    "Advanced";
-  const color =
-    score <= 3 ? "from-rose-500 to-orange-500" :
-    score <= 6 ? "from-amber-500 to-yellow-400" :
-    "from-emerald-500 to-teal-400";
-
+  const label = score <= 3 ? "Beginner" : score <= 6 ? "Intermediate" : "Advanced";
   const improvement = earliestScore != null && earliestScore !== score
     ? parseFloat((score - earliestScore).toFixed(1))
     : null;
 
   return (
-    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-white">Your Current Level</h2>
+    <Card className="p-5 space-y-3">
+      <div className="flex items-baseline justify-between">
+        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Your current level</h2>
         <div className="flex items-baseline gap-1">
-          <span className="text-2xl font-bold text-white">{score}</span>
-          <span className="text-xs text-white/40">/10</span>
+          <span className="font-mono-tabular font-bold text-coffee text-2xl">{score}</span>
+          <span className="font-mono text-stone text-xs">/10</span>
         </div>
       </div>
-      <div className="h-3 rounded-full bg-white/10 overflow-hidden">
-        <div
-          className={`h-full rounded-full bg-gradient-to-r ${color} transition-all duration-700`}
-          style={{ width: `${pct}%` }}
+      <div className="h-2 rounded-full bg-line overflow-hidden">
+        <motion.div
+          className="h-full rounded-full bg-coral"
+          initial={{ width: 0 }}
+          animate={{ width: `${pct}%` }}
+          transition={{ duration: 0.7, ease: "easeOut" }}
         />
       </div>
-      <div className="flex items-center justify-between text-xs text-white/50">
+      <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-stone">
         <span>Beginner</span>
-        <span className={`font-semibold ${score <= 3 ? "text-rose-400" : score <= 6 ? "text-amber-400" : "text-emerald-400"}`}>
-          {label}
-        </span>
+        <span className="text-coffee font-semibold">{label}</span>
         <span>Advanced</span>
       </div>
       {improvement != null && (
-        <div className={`flex items-center gap-2 pt-1 border-t border-white/10 ${improvement >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-          <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            {improvement >= 0
-              ? <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-              : <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 17h8m0 0V9m0 8l-8-8-4 4-6-6" />
-            }
-          </svg>
-          <span className="text-xs font-semibold">
-            {improvement >= 0 ? "+" : ""}{improvement} points since your first session
-          </span>
+        <div className={`flex items-center gap-2 pt-2 border-t border-line text-xs font-mono ${improvement >= 0 ? "text-coral" : "text-error"}`}>
+          <span className="text-base">{improvement >= 0 ? "↑" : "↓"}</span>
+          <span className="font-semibold">{improvement >= 0 ? "+" : ""}{improvement} since first session</span>
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 
 function FluencyChart({ history }: { history: FluencyPoint[] }) {
   if (history.length < 2) {
     return (
-      <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-2">
-        <h2 className="text-sm font-semibold text-white">Fluency Over Time</h2>
-        <p className="text-sm text-white/40 text-center py-4">
-          Complete at least 2 sessions with a fluency score to see your trend.
-        </p>
-      </div>
+      <Card className="p-5 space-y-2">
+        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Fluency over time</h2>
+        <p className="text-sm text-stone text-center py-6">Complete at least 2 sessions to see your trend.</p>
+      </Card>
     );
   }
 
@@ -170,17 +144,17 @@ function FluencyChart({ history }: { history: FluencyPoint[] }) {
       }));
 
   return (
-    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-white">Fluency Over Time</h2>
-        <span className="text-xs text-white/40">{history.length} sessions</span>
+    <Card className="p-5 space-y-3">
+      <div className="flex items-baseline justify-between">
+        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Fluency over time</h2>
+        <span className="font-mono text-[11px] text-stone">{history.length} sessions</span>
       </div>
       <div className="w-full overflow-hidden">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: "140px" }} aria-label="Fluency progress chart">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: "150px" }} aria-label="Fluency progress chart">
           <defs>
             <linearGradient id="fluencyGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#818cf8" stopOpacity="0.35" />
-              <stop offset="100%" stopColor="#818cf8" stopOpacity="0.03" />
+              <stop offset="0%" stopColor="var(--color-coral)" stopOpacity="0.35" />
+              <stop offset="100%" stopColor="var(--color-coral)" stopOpacity="0.02" />
             </linearGradient>
           </defs>
 
@@ -189,12 +163,13 @@ function FluencyChart({ history }: { history: FluencyPoint[] }) {
               <line
                 x1={padL} y1={toY(tick).toFixed(1)}
                 x2={W - padR} y2={toY(tick).toFixed(1)}
-                stroke="rgba(255,255,255,0.07)" strokeWidth="1"
+                stroke="var(--color-line)" strokeWidth="1"
               />
               <text
                 x={padL - 4} y={toY(tick)}
                 textAnchor="end" dominantBaseline="middle"
-                fontSize="9" fill="rgba(255,255,255,0.3)"
+                fontSize="9" fill="var(--color-stone)"
+                fontFamily="var(--font-mono)"
               >
                 {tick}
               </text>
@@ -202,13 +177,13 @@ function FluencyChart({ history }: { history: FluencyPoint[] }) {
           ))}
 
           <path d={areaPath} fill="url(#fluencyGrad)" />
-          <path d={linePath} fill="none" stroke="#818cf8" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+          <path d={linePath} fill="none" stroke="var(--color-coral)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
 
           {history.map((p, i) => (
             <circle
               key={i}
               cx={toX(i).toFixed(1)} cy={toY(p.score).toFixed(1)}
-              r="3.5" fill="#818cf8" stroke="rgba(15,23,42,0.8)" strokeWidth="1.5"
+              r="3.5" fill="var(--color-coral)" stroke="var(--color-cream)" strokeWidth="1.5"
             />
           ))}
 
@@ -216,31 +191,34 @@ function FluencyChart({ history }: { history: FluencyPoint[] }) {
             <text
               key={i}
               x={toX(i).toFixed(1)} y={H - 4}
-              textAnchor="middle" fontSize="9" fill="rgba(255,255,255,0.35)"
+              textAnchor="middle" fontSize="9" fill="var(--color-stone)"
+              fontFamily="var(--font-mono)"
             >
               {label}
             </text>
           ))}
         </svg>
       </div>
-    </div>
+    </Card>
   );
 }
 
-function SkillBar({ label, score, color }: { label: string; score: number | null; color: string }) {
+function SkillBar({ label, score }: { label: string; score: number | null }) {
   if (score == null) return null;
-  const pct = ((score - 0) / 10) * 100;
+  const pct = (score / 10) * 100;
   const rounded = Math.round(score * 10) / 10;
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm text-white/80 font-medium">{label}</span>
-        <span className="text-xs font-bold text-white/60 tabular-nums">{rounded}<span className="text-white/30">/10</span></span>
+        <span className="text-sm text-coffee font-sans">{label}</span>
+        <span className="font-mono-tabular text-xs font-bold text-coffee">{rounded}<span className="text-stone">/10</span></span>
       </div>
-      <div className="h-2.5 rounded-full bg-white/10 overflow-hidden">
-        <div
-          className={`h-full rounded-full bg-gradient-to-r ${color} transition-all duration-700`}
-          style={{ width: `${pct}%` }}
+      <div className="h-1.5 rounded-full bg-line overflow-hidden">
+        <motion.div
+          className="h-full rounded-full bg-coral"
+          initial={{ width: 0 }}
+          animate={{ width: `${pct}%` }}
+          transition={{ duration: 0.7, ease: "easeOut" }}
         />
       </div>
     </div>
@@ -252,17 +230,17 @@ function SkillBreakdownCard({ breakdown }: { breakdown: FluencyBreakdown }) {
   if (!hasAny) return null;
 
   return (
-    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-4">
-      <div className="flex items-center gap-2">
-        <h2 className="text-sm font-semibold text-white">Skills Breakdown</h2>
-        <span className="ml-auto text-xs text-white/30">from last session</span>
+    <Card className="p-5 space-y-4">
+      <div className="flex items-baseline justify-between">
+        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Skills breakdown</h2>
+        <span className="font-mono text-[10px] uppercase tracking-wider text-stone">Last session</span>
       </div>
       <div className="space-y-3.5">
-        <SkillBar label="Speaking Pace" score={breakdown.pace} color="from-sky-500 to-cyan-400" />
-        <SkillBar label="Sentence Length" score={breakdown.sentenceLength} color="from-violet-500 to-purple-400" />
-        <SkillBar label="Vocabulary Range" score={breakdown.vocabulary} color="from-emerald-500 to-teal-400" />
+        <SkillBar label="Speaking pace" score={breakdown.pace} />
+        <SkillBar label="Sentence length" score={breakdown.sentenceLength} />
+        <SkillBar label="Vocabulary range" score={breakdown.vocabulary} />
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -271,18 +249,24 @@ function MistakeBar({ label, count, max }: { label: string; count: number; max: 
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm text-white/80 truncate capitalize">{label}</span>
-        <span className="text-xs font-semibold text-indigo-300 shrink-0 tabular-nums">{count}×</span>
+        <span className="text-sm text-coffee truncate capitalize">{label}</span>
+        <span className="font-mono-tabular text-xs font-semibold text-coral shrink-0">{count}×</span>
       </div>
-      <div className="h-2.5 rounded-full bg-white/10 overflow-hidden">
-        <div
-          className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-700"
-          style={{ width: `${pct}%` }}
+      <div className="h-1.5 rounded-full bg-line overflow-hidden">
+        <motion.div
+          className="h-full rounded-full bg-coral"
+          initial={{ width: 0 }}
+          animate={{ width: `${pct}%` }}
+          transition={{ duration: 0.7, ease: "easeOut" }}
         />
       </div>
     </div>
   );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Memory tab — same data flow, restyled
+// ─────────────────────────────────────────────────────────────────────────────
 
 type MemoryEntry = { key: string; value: string };
 type SummaryEntry = { id: number; summary: string; created_at: string };
@@ -359,62 +343,62 @@ function MemoryTab({ token }: { token: string }) {
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-white/60 uppercase tracking-wider">Memory</h2>
+    <div className="space-y-5">
+      <div className="flex items-baseline justify-between">
+        <h2 className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone">Memory</h2>
         <button
           onClick={refresh}
-          className="text-xs text-indigo-300/70 hover:text-indigo-200 transition-colors flex items-center gap-1"
+          className="font-mono text-[11px] text-stone hover:text-coffee transition-colors flex items-center gap-1.5 min-h-[36px] px-2"
         >
-          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
           Refresh
         </button>
       </div>
 
       {loading && (
-        <div className="flex items-center justify-center gap-2 py-8 text-indigo-300/50 text-sm">
-          <div className="w-4 h-4 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
-          Loading memory...
+        <div className="flex items-center justify-center gap-2 py-10 text-stone text-sm">
+          <span className="w-4 h-4 border-2 border-coral border-t-transparent rounded-full animate-spin" />
+          Loading memory…
         </div>
       )}
 
       {fetchError && (
-        <div className="bg-red-500/10 border border-red-500/25 rounded-xl px-4 py-3 text-red-300 text-sm">
+        <div className="bg-error/10 border border-error/30 rounded-[var(--radius-md)] px-4 py-3 text-error text-sm">
           Could not load memory: {fetchError}
         </div>
       )}
 
       {actionError && (
-        <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl px-4 py-3 text-amber-300 text-sm flex items-center justify-between gap-2">
+        <div className="bg-amber/15 border border-amber/40 rounded-[var(--radius-md)] px-4 py-3 text-coffee text-sm flex items-center justify-between gap-2">
           <span>{actionError}</span>
-          <button onClick={() => setActionError(null)} className="text-amber-300/60 hover:text-amber-200 text-xs">Dismiss</button>
+          <button onClick={() => setActionError(null)} className="text-stone hover:text-coffee text-xs min-h-[32px] px-2">Dismiss</button>
         </div>
       )}
 
       {!loading && !fetchError && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-white">What Aria Remembers</h3>
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <Card className="p-5 space-y-3">
+            <h3 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>What Aria remembers</h3>
             {memories.length === 0 ? (
-              <p className="text-sm text-white/40 text-center py-4">No memories saved yet.</p>
+              <p className="text-sm text-stone text-center py-6">No memories saved yet.</p>
             ) : (
               <div className="space-y-2">
                 {memories.map((m) => (
-                  <div key={m.key} className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-2">
+                  <div key={m.key} className="rounded-[var(--radius-md)] bg-bone border border-line p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-indigo-300 capitalize">{m.key.replace(/_/g, " ")}</span>
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-coral">{m.key.replace(/_/g, " ")}</span>
                       <div className="flex items-center gap-1">
                         <button
                           onClick={() => { setEditingKey(m.key); setEditValue(m.value); }}
-                          className="text-xs text-white/40 hover:text-indigo-300 transition-colors px-2 py-0.5 rounded-md hover:bg-indigo-500/10"
+                          className="text-xs text-stone hover:text-coffee transition-colors px-2 py-1 rounded-md min-h-[32px]"
                         >
                           Edit
                         </button>
                         <button
                           onClick={() => setConfirmDeleteKey(m.key)}
-                          className="text-xs text-white/40 hover:text-red-400 transition-colors px-2 py-0.5 rounded-md hover:bg-red-500/10"
+                          className="text-xs text-stone hover:text-error transition-colors px-2 py-1 rounded-md min-h-[32px]"
                         >
                           Delete
                         </button>
@@ -423,115 +407,100 @@ function MemoryTab({ token }: { token: string }) {
                     {editingKey === m.key ? (
                       <div className="flex gap-2">
                         <input
-                          className="flex-1 bg-black/20 border border-white/10 rounded-lg px-3 py-1.5 text-sm text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          className="flex-1 bg-cream border border-line rounded-[var(--radius-sm)] px-3 py-2 text-sm text-coffee focus:outline-none focus:border-coral focus:ring-2 focus:ring-coral/20"
                           value={editValue}
                           onChange={(e) => setEditValue(e.target.value)}
                           onKeyDown={(e) => { if (e.key === "Enter") handleSaveEdit(m.key); if (e.key === "Escape") setEditingKey(null); }}
                           autoFocus
                         />
-                        <button
-                          onClick={() => handleSaveEdit(m.key)}
-                          className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg transition-colors"
-                        >
-                          Save
-                        </button>
-                        <button
-                          onClick={() => setEditingKey(null)}
-                          className="text-xs text-white/50 hover:text-white px-2 py-1.5 rounded-lg transition-colors"
-                        >
-                          Cancel
-                        </button>
+                        <Button size="sm" onClick={() => handleSaveEdit(m.key)}>Save</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setEditingKey(null)}>Cancel</Button>
                       </div>
                     ) : (
-                      <p className="text-sm text-white/70">{m.value}</p>
+                      <p className="font-display italic text-coffee text-sm leading-snug" style={{ fontVariationSettings: '"opsz" 144' }}>{m.value}</p>
                     )}
                     {confirmDeleteKey === m.key && (
-                      <div className="flex items-center gap-2 pt-1 border-t border-white/10">
-                        <span className="text-xs text-white/50 flex-1">Remove this memory?</span>
-                        <button
-                          onClick={() => handleDeleteMemory(m.key)}
-                          className="text-xs bg-red-600/80 hover:bg-red-500 text-white px-2 py-1 rounded-md transition-colors"
-                        >
-                          Remove
-                        </button>
-                        <button
-                          onClick={() => setConfirmDeleteKey(null)}
-                          className="text-xs text-white/40 hover:text-white px-2 py-1 rounded-md transition-colors"
-                        >
-                          Cancel
-                        </button>
+                      <div className="flex items-center gap-2 pt-2 border-t border-line">
+                        <span className="text-xs text-stone flex-1">Remove this memory?</span>
+                        <Button size="sm" variant="danger" onClick={() => handleDeleteMemory(m.key)}>Remove</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setConfirmDeleteKey(null)}>Cancel</Button>
                       </div>
                     )}
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </Card>
 
-          <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-white">Session History</h3>
+          <Card className="p-5 space-y-3">
+            <h3 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Session history</h3>
             {summaries.length === 0 ? (
-              <p className="text-sm text-white/40 text-center py-4">No session summaries yet.</p>
+              <p className="text-sm text-stone text-center py-6">No session summaries yet.</p>
             ) : (
               <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
                 {summaries.map((s) => (
-                  <div key={s.id} className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1.5">
+                  <div key={s.id} className="rounded-[var(--radius-md)] bg-bone border border-line p-3 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <button
                         onClick={() => setExpandedSummaryId(expandedSummaryId === s.id ? null : s.id)}
-                        className="flex items-center gap-2 text-left flex-1 min-w-0"
+                        className="flex items-center gap-2 text-left flex-1 min-w-0 min-h-[32px]"
                       >
                         <svg
-                          className={`w-3.5 h-3.5 text-indigo-300/60 shrink-0 transition-transform ${expandedSummaryId === s.id ? "rotate-90" : ""}`}
-                          fill="none" viewBox="0 0 24 24" stroke="currentColor"
+                          className={`w-3.5 h-3.5 text-stone shrink-0 transition-transform ${expandedSummaryId === s.id ? "rotate-90" : ""}`}
+                          fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}
                         >
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
                         </svg>
-                        <span className="text-xs text-indigo-300/70">{formatDate(s.created_at)}</span>
+                        <span className="font-mono text-[11px] text-stone">{formatDate(s.created_at)}</span>
                       </button>
                       <button
                         onClick={() => setConfirmDeleteSummaryId(s.id)}
-                        className="text-xs text-white/30 hover:text-red-400 transition-colors px-2 py-0.5 rounded-md hover:bg-red-500/10 shrink-0"
+                        className="text-xs text-stone hover:text-error transition-colors px-2 py-1 rounded-md min-h-[32px] shrink-0"
                       >
                         Delete
                       </button>
                     </div>
-                    {expandedSummaryId === s.id && (
-                      <p className="text-sm text-white/70 leading-relaxed pl-5">{s.summary}</p>
-                    )}
+                    <AnimatePresence>
+                      {expandedSummaryId === s.id && (
+                        <motion.p
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: "auto" }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={{ duration: 0.2 }}
+                          className="font-display italic text-coffee text-sm leading-relaxed pl-5 overflow-hidden"
+                          style={{ fontVariationSettings: '"opsz" 144' }}
+                        >
+                          {s.summary}
+                        </motion.p>
+                      )}
+                    </AnimatePresence>
                     {confirmDeleteSummaryId === s.id && (
-                      <div className="flex items-center gap-2 pt-1 border-t border-white/10">
-                        <span className="text-xs text-white/50 flex-1">Delete this summary?</span>
-                        <button
-                          onClick={() => handleDeleteSummary(s.id)}
-                          className="text-xs bg-red-600/80 hover:bg-red-500 text-white px-2 py-1 rounded-md transition-colors"
-                        >
-                          Delete
-                        </button>
-                        <button
-                          onClick={() => setConfirmDeleteSummaryId(null)}
-                          className="text-xs text-white/40 hover:text-white px-2 py-1 rounded-md transition-colors"
-                        >
-                          Cancel
-                        </button>
+                      <div className="flex items-center gap-2 pt-2 border-t border-line">
+                        <span className="text-xs text-stone flex-1">Delete this summary?</span>
+                        <Button size="sm" variant="danger" onClick={() => handleDeleteSummary(s.id)}>Delete</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setConfirmDeleteSummaryId(null)}>Cancel</Button>
                       </div>
                     )}
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </Card>
         </div>
       )}
     </div>
   );
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Main Dashboard
+// ─────────────────────────────────────────────────────────────────────────────
+
 export default function Dashboard({ token, onBack }: { token: string; onBack: () => void }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "sessions" | "mistakes" | "memory">("overview");
+  const [activeTab, setActiveTab] = useState<TabKey>("overview");
 
   useEffect(() => {
     let cancelled = false;
@@ -565,254 +534,283 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
 
   const maxMistakeCount = data?.topMistakes[0]?.count ?? 1;
 
-  return (
-    <div className="min-h-screen flex flex-col bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 relative overflow-x-hidden">
-      <div className="absolute inset-0 pointer-events-none">
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl" />
-        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-violet-600/10 rounded-full blur-3xl" />
-      </div>
+  const tabs: { key: TabKey; label: string }[] = [
+    { key: "overview", label: "Overview" },
+    { key: "sessions", label: "Sessions" },
+    { key: "mistakes", label: "Mistakes" },
+    { key: "memory", label: "Memory" },
+  ];
 
-      <div className="relative z-10 flex flex-col flex-1 max-w-3xl mx-auto w-full px-4 py-6 gap-6">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={onBack}
-            className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-white/60 hover:text-white transition-all"
-          >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-          </button>
-          <div>
-            <h1 className="text-xl font-bold text-white">My Progress</h1>
-            <p className="text-indigo-300/70 text-xs">Your Coach Aria training history</p>
+  return (
+    <div className="min-h-[100dvh] bg-bone text-coffee flex flex-col relative overflow-x-hidden">
+      <svg
+        className="absolute -top-32 -right-32 w-[28rem] h-[28rem] opacity-[0.06] pointer-events-none text-coral hidden sm:block"
+        viewBox="0 0 400 400" fill="none" aria-hidden
+      >
+        <circle cx="200" cy="200" r="170" stroke="currentColor" strokeWidth="48" />
+      </svg>
+
+      <div className="relative z-10 flex flex-col flex-1 max-w-3xl mx-auto w-full px-5 md:px-8 py-6 pb-24 md:pb-10 gap-6">
+        <header className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              onClick={onBack}
+              aria-label="Back to session"
+              className="w-11 h-11 rounded-full border border-line bg-cream text-stone hover:text-coffee hover:border-coral/40 flex items-center justify-center transition-colors shrink-0"
+            >
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+              </svg>
+            </button>
+            <div className="min-w-0">
+              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone">Your progress</p>
+              <h1 className="font-display italic text-2xl text-coffee truncate" style={{ fontVariationSettings: '"opsz" 144' }}>
+                {activeTab === "memory" ? "Memory" : activeTab === "sessions" ? "Sessions" : activeTab === "mistakes" ? "Mistakes" : "Overview"}
+              </h1>
+            </div>
           </div>
-        </div>
+          <ThemeToggle />
+        </header>
 
         {loading && (
-          <div className="flex-1 flex items-center justify-center gap-3 text-indigo-300/60">
-            <div className="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" />
-            <span className="text-sm">Loading your progress...</span>
+          <div className="flex-1 flex items-center justify-center gap-3 text-stone">
+            <span className="w-5 h-5 border-2 border-coral border-t-transparent rounded-full animate-spin" />
+            <span className="text-sm">Loading your progress…</span>
           </div>
         )}
 
         {error && (
-          <div className="bg-red-500/10 border border-red-500/25 rounded-2xl px-5 py-4 text-red-300 text-sm">
-            Could not load dashboard: {error}
-          </div>
+          <Card className="px-5 py-4 border-error/40">
+            <p className="text-error text-sm">Could not load dashboard: {error}</p>
+          </Card>
         )}
 
         {data && !loading && (
           <>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <StatCard
-                label="Sessions Completed"
-                value={data.totalSessions}
-                icon={
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
-                  </svg>
-                }
-              />
-              <StatCard
-                label="Grammar Corrections"
-                value={data.totalCorrections}
-                icon={
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
-                  </svg>
-                }
-              />
-              <StatCard
-                label="Words Learned"
-                value={data.wordsLearned}
-                icon={
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4.26 10.147a60.438 60.438 0 00-.491 6.347A48.63 48.63 0 0112 20.904a48.63 48.63 0 018.232-4.41 60.46 60.46 0 00-.491-6.347m-15.482 0a50.636 50.636 0 00-2.658-.813A59.906 59.906 0 0112 3.493a59.903 59.903 0 0110.399 5.84c-.896.248-1.783.52-2.658.814m-15.482 0A50.717 50.717 0 0112 13.489a50.702 50.702 0 017.74-3.342M6.75 15a.75.75 0 100-1.5.75.75 0 000 1.5zm0 0v-3.675A55.378 55.378 0 0112 8.443m-7.007 11.55A5.981 5.981 0 006.75 15.75v-1.5" />
-                  </svg>
-                }
-              />
+            <div className="grid grid-cols-3 gap-3 sm:gap-4">
+              <StatCard label="Sessions" value={data.totalSessions} />
+              <StatCard label="Corrections" value={data.totalCorrections} />
+              <StatCard label="Words learned" value={data.wordsLearned} />
             </div>
 
-            <div className="flex rounded-xl bg-black/20 p-1 gap-1">
-              {(["overview", "sessions", "mistakes", "memory"] as const).map((tab) => (
-                <button
-                  key={tab}
-                  onClick={() => setActiveTab(tab)}
-                  className={`flex-1 py-2 rounded-lg text-xs font-semibold transition-all duration-200 capitalize ${
-                    activeTab === tab
-                      ? "bg-indigo-600 text-white shadow-md"
-                      : "text-white/50 hover:text-white/80"
-                  }`}
+            {/* Editorial underline tabs */}
+            <div className="flex gap-6 border-b border-line overflow-x-auto -mx-5 px-5 md:mx-0 md:px-0">
+              {tabs.map((t) => {
+                const active = activeTab === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    onClick={() => setActiveTab(t.key)}
+                    className="relative pb-3 text-sm font-semibold transition-colors min-h-[44px] shrink-0"
+                  >
+                    <span className={active ? "text-coffee" : "text-stone hover:text-coffee"}>{t.label}</span>
+                    {active && (
+                      <motion.span
+                        layoutId="dashboard-tab-underline"
+                        className="absolute -bottom-[1px] left-0 right-0 h-[2px] bg-coral rounded-full"
+                        transition={{ type: "spring", stiffness: 500, damping: 35 }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <AnimatePresence mode="wait">
+              {activeTab === "overview" && (
+                <motion.div
+                  key="overview"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.18 }}
+                  className="space-y-5"
                 >
-                  {tab === "overview" ? "Overview" : tab === "sessions" ? "Sessions" : tab === "mistakes" ? "Mistakes" : "Memory"}
-                </button>
-              ))}
-            </div>
-
-            {activeTab === "overview" && (
-              <div className="space-y-4">
-                <div className="flex justify-center">
-                  <StreakWidget
-                    currentStreak={data.currentStreak}
-                    longestStreak={data.longestStreak}
-                    weekActivity={data.weekActivity}
-                  />
-                </div>
-
-                {data.activityHistory && data.activityHistory.length > 0 && (
-                  <ActivityHeatmap activityHistory={data.activityHistory} />
-                )}
-
-                {data.latestFluencyScore != null && (
-                  <FluencyCard score={data.latestFluencyScore} earliestScore={data.earliestFluencyScore ?? null} />
-                )}
-
-                {data.fluencyBreakdown != null && (
-                  <SkillBreakdownCard breakdown={data.fluencyBreakdown} />
-                )}
-
-                <FluencyChart history={data.fluencyHistory ?? []} />
-
-                {data.recentSummary ? (
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
-                    <div className="flex items-center gap-2">
-                      <div className="w-2 h-2 rounded-full bg-emerald-400" />
-                      <h2 className="text-sm font-semibold text-white">Most Recent Session</h2>
-                      {data.sessions[0] && (
-                        <span className="ml-auto text-xs text-indigo-300/60">{formatDate(data.sessions[0].created_at)}</span>
-                      )}
-                    </div>
-                    <p className="text-sm text-white/70 leading-relaxed">{data.recentSummary}</p>
+                  <div className="flex justify-center">
+                    <StreakWidget
+                      currentStreak={data.currentStreak}
+                      longestStreak={data.longestStreak}
+                      weekActivity={data.weekActivity}
+                    />
                   </div>
-                ) : (
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 text-center text-white/40 text-sm">
-                    No sessions yet — start a session to see your progress here!
-                  </div>
-                )}
 
-                {data.topMistakes.length > 0 && (
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-4">
-                    <h2 className="text-sm font-semibold text-white">Grammar Mistake Breakdown</h2>
-                    <div className="space-y-3">
-                      {data.topMistakes.slice(0, 5).map((m) => (
-                        <MistakeBar
-                          key={m.mistakeType}
-                          label={m.mistakeType}
-                          count={m.count}
-                          max={maxMistakeCount}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                )}
+                  {data.activityHistory && data.activityHistory.length > 0 && (
+                    <ActivityHeatmap activityHistory={data.activityHistory} />
+                  )}
 
-                {data.recentErrors.length > 0 && (
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
-                    <h2 className="text-sm font-semibold text-white">Recent Corrections</h2>
-                    <div className="space-y-3">
-                      {data.recentErrors.slice(0, 5).map((e, i) => (
-                        <div key={i} className="rounded-xl bg-white/5 border border-white/10 p-3.5 space-y-2">
-                          <div className="flex items-start gap-2">
-                            <span className="text-red-400 text-sm font-bold shrink-0">✗</span>
-                            <p className="text-red-300/90 text-sm leading-snug">{e.original_text}</p>
-                          </div>
-                          <div className="flex items-start gap-2">
-                            <span className="text-emerald-400 text-sm font-bold shrink-0">✓</span>
-                            <p className="text-emerald-300 text-sm leading-snug">{e.corrected_text}</p>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-block px-2 py-0.5 rounded-full text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium capitalize">
-                              {e.mistake_type}
-                            </span>
-                            <span className="text-xs text-white/30">{formatDate(e.created_at)}</span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+                  {data.latestFluencyScore != null && (
+                    <FluencyCard score={data.latestFluencyScore} earliestScore={data.earliestFluencyScore ?? null} />
+                  )}
 
-            {activeTab === "sessions" && (
-              <div className="space-y-3">
-                {data.sessions.length === 0 ? (
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-8 text-center text-white/40 text-sm">
-                    No sessions recorded yet.
-                  </div>
-                ) : (
-                  data.sessions.map((s) => (
-                    <div key={s.id} className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <div className="w-2 h-2 rounded-full bg-indigo-400 shrink-0" />
-                          <span className="text-xs font-semibold text-indigo-300">Session #{s.id}</span>
-                        </div>
-                        <span className="text-xs text-white/40">{formatDate(s.created_at)}</span>
+                  {data.fluencyBreakdown != null && (
+                    <SkillBreakdownCard breakdown={data.fluencyBreakdown} />
+                  )}
+
+                  <FluencyChart history={data.fluencyHistory ?? []} />
+
+                  {data.recentSummary ? (
+                    <Card className="p-5 space-y-3">
+                      <div className="flex items-baseline gap-2">
+                        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Most recent session</h2>
+                        {data.sessions[0] && (
+                          <span className="ml-auto font-mono text-[11px] text-stone">{formatDate(data.sessions[0].created_at)}</span>
+                        )}
                       </div>
-                      <p className="text-sm text-white/70 leading-relaxed">{s.summary}</p>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
+                      <p className="font-display italic text-coffee text-sm leading-relaxed" style={{ fontVariationSettings: '"opsz" 144' }}>
+                        {data.recentSummary}
+                      </p>
+                    </Card>
+                  ) : (
+                    <Card className="p-6 text-center text-stone text-sm">
+                      No sessions yet — start one to see your progress here.
+                    </Card>
+                  )}
 
-            {activeTab === "mistakes" && (
-              <div className="space-y-4">
-                {data.topMistakes.length === 0 ? (
-                  <div className="bg-white/5 border border-white/10 rounded-2xl p-8 text-center text-white/40 text-sm">
-                    No grammar corrections recorded yet.
-                  </div>
-                ) : (
-                  <>
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-4">
-                      <h2 className="text-sm font-semibold text-white">Mistakes by Category</h2>
-                      <div className="space-y-3.5">
-                        {data.topMistakes.map((m) => (
-                          <MistakeBar
-                            key={m.mistakeType}
-                            label={m.mistakeType}
-                            count={m.count}
-                            max={maxMistakeCount}
-                          />
+                  {data.topMistakes.length > 0 && (
+                    <Card className="p-5 space-y-4">
+                      <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Mistake breakdown</h2>
+                      <div className="space-y-3">
+                        {data.topMistakes.slice(0, 5).map((m) => (
+                          <MistakeBar key={m.mistakeType} label={m.mistakeType} count={m.count} max={maxMistakeCount} />
                         ))}
                       </div>
-                    </div>
+                    </Card>
+                  )}
 
-                    <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
-                      <h2 className="text-sm font-semibold text-white">All Corrections</h2>
+                  {data.recentErrors.length > 0 && (
+                    <Card className="p-5 space-y-3">
+                      <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Recent corrections</h2>
                       <div className="space-y-3">
-                        {data.recentErrors.map((e, i) => (
-                          <div key={i} className="rounded-xl bg-white/5 border border-white/10 p-3.5 space-y-2">
+                        {data.recentErrors.slice(0, 5).map((e, i) => (
+                          <div key={i} className="rounded-[var(--radius-md)] bg-bone border border-line p-3.5 space-y-2">
                             <div className="flex items-start gap-2">
-                              <span className="text-red-400 text-sm font-bold shrink-0">✗</span>
-                              <p className="text-red-300/90 text-sm leading-snug">{e.original_text}</p>
+                              <span className="text-error font-mono font-bold text-sm shrink-0">✗</span>
+                              <p className="text-stone text-sm leading-snug line-through decoration-error/40">{e.original_text}</p>
                             </div>
                             <div className="flex items-start gap-2">
-                              <span className="text-emerald-400 text-sm font-bold shrink-0">✓</span>
-                              <p className="text-emerald-300 text-sm leading-snug">{e.corrected_text}</p>
+                              <span className="text-coffee font-mono font-bold text-sm shrink-0">✓</span>
+                              <p className="text-coffee text-sm leading-snug font-medium">{e.corrected_text}</p>
                             </div>
                             <div className="flex items-center justify-between gap-2">
-                              <span className="inline-block px-2 py-0.5 rounded-full text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium capitalize">
+                              <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider bg-spark/30 text-coffee border border-spark/60">
                                 {e.mistake_type}
                               </span>
-                              <span className="text-xs text-white/30">{formatDate(e.created_at)}</span>
+                              <span className="font-mono text-[10px] text-stone">{formatDate(e.created_at)}</span>
                             </div>
                           </div>
                         ))}
                       </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+                    </Card>
+                  )}
+                </motion.div>
+              )}
 
-            {activeTab === "memory" && (
-              <MemoryTab token={token} />
-            )}
+              {activeTab === "sessions" && (
+                <motion.div
+                  key="sessions"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.18 }}
+                  className="space-y-3"
+                >
+                  {data.sessions.length === 0 ? (
+                    <Card className="p-8 text-center text-stone text-sm">No sessions recorded yet.</Card>
+                  ) : (
+                    data.sessions.map((s) => (
+                      <Card key={s.id} className="p-5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[10px] uppercase tracking-wider text-coral">Session</span>
+                            <span className="font-mono-tabular text-coffee text-sm font-semibold">#{s.id}</span>
+                          </div>
+                          <span className="font-mono text-[11px] text-stone">{formatDate(s.created_at)}</span>
+                        </div>
+                        <p className="font-display italic text-coffee text-sm leading-relaxed" style={{ fontVariationSettings: '"opsz" 144' }}>{s.summary}</p>
+                      </Card>
+                    ))
+                  )}
+                </motion.div>
+              )}
+
+              {activeTab === "mistakes" && (
+                <motion.div
+                  key="mistakes"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.18 }}
+                  className="space-y-5"
+                >
+                  {data.topMistakes.length === 0 ? (
+                    <Card className="p-8 text-center text-stone text-sm">No grammar corrections recorded yet.</Card>
+                  ) : (
+                    <>
+                      <Card className="p-5 space-y-4">
+                        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Mistakes by category</h2>
+                        <div className="space-y-3.5">
+                          {data.topMistakes.map((m) => (
+                            <MistakeBar key={m.mistakeType} label={m.mistakeType} count={m.count} max={maxMistakeCount} />
+                          ))}
+                        </div>
+                      </Card>
+
+                      <Card className="p-5 space-y-3">
+                        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>All corrections</h2>
+                        <div className="space-y-3">
+                          {data.recentErrors.map((e, i) => (
+                            <div key={i} className="rounded-[var(--radius-md)] bg-bone border border-line p-3.5 space-y-2">
+                              <div className="flex items-start gap-2">
+                                <span className="text-error font-mono font-bold text-sm shrink-0">✗</span>
+                                <p className="text-stone text-sm leading-snug line-through decoration-error/40">{e.original_text}</p>
+                              </div>
+                              <div className="flex items-start gap-2">
+                                <span className="text-coffee font-mono font-bold text-sm shrink-0">✓</span>
+                                <p className="text-coffee text-sm leading-snug font-medium">{e.corrected_text}</p>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider bg-spark/30 text-coffee border border-spark/60">
+                                  {e.mistake_type}
+                                </span>
+                                <span className="font-mono text-[10px] text-stone">{formatDate(e.created_at)}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </Card>
+                    </>
+                  )}
+                </motion.div>
+              )}
+
+              {activeTab === "memory" && (
+                <motion.div
+                  key="memory"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.18 }}
+                >
+                  <MemoryTab token={token} />
+                </motion.div>
+              )}
+            </AnimatePresence>
           </>
         )}
       </div>
+
+      <BottomNav
+        active={activeTab === "memory" ? "memory" : "progress"}
+        onChange={(next) => {
+          if (next === "session") {
+            onBack();
+          } else if (next === "memory") {
+            setActiveTab("memory");
+          } else {
+            setActiveTab("overview");
+          }
+        }}
+      />
     </div>
   );
 }

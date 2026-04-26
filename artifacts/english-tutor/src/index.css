@@ -1,26 +1,134 @@
 @import "tailwindcss";
 
+/* Dark-mode variant: applies whenever `<html class="dark">` is set. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* Atelier palette — light mode (defaults) */
+  --color-bone: #F8F4EC;
+  --color-cream: #FDFAF2;
+  --color-coral: #E76F51;
+  --color-coral-strong: #CC5A3D;
+  --color-spark: #C7D67A;
+  --color-coffee: #1A1614;
+  --color-stone: #7A726A;
+  --color-line: #E5DDD0;
+
+  /* Shared accents (don't change between modes) */
+  --color-error: #C44536;
+  --color-amber: #E8A856;
+
+  /* Type stack */
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+
+  /* Radii */
+  --radius-sm: 0.5rem;
+  --radius-md: 1rem;
+  --radius-lg: 1.5rem;
+}
+
+/* Dark-mode token overrides — same names, different values. */
+.dark {
+  --color-bone: #0F0D0B;
+  --color-cream: #1A1614;
+  --color-coral: #E76F51;
+  --color-coral-strong: #F08266;
+  --color-spark: #C7D67A;
+  --color-coffee: #F8F4EC;
+  --color-stone: #A09890;
+  --color-line: #2B2421;
+}
+
 @layer base {
+  html, body, #root {
+    height: 100%;
+  }
+
   body {
-    @apply antialiased;
+    background-color: var(--color-bone);
+    color: var(--color-coffee);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "ss01" on, "kern" on;
+    transition: background-color 0.22s ease, color 0.22s ease;
+  }
+
+  /* Default border colour follows the line token so utilities like `border` look right out of the box. */
+  *, ::before, ::after {
+    border-color: var(--color-line);
+  }
+
+  ::selection {
+    background-color: color-mix(in oklab, var(--color-coral) 30%, transparent);
+    color: var(--color-coffee);
+  }
+
+  /* Tighter tap behaviour on iOS. */
+  button, a, [role="button"] {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Focus ring — coral with offset, never zero outline. */
+  :where(button, a, input, textarea, select, [role="button"], [tabindex]):focus-visible {
+    outline: 2px solid var(--color-coral);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
   }
 }
 
-@keyframes fadeSlideIn {
-  from { opacity: 0; transform: translateY(-10px); }
+/* Keyframes used across the app. Motion handles most animation, but a few CSS
+   loops (orb breathing, ring pulse) are cheaper as raw CSS. */
+@keyframes aria-breathe {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.04); }
+}
+
+@keyframes aria-ring-pulse {
+  0%   { transform: scale(0.85); opacity: 0.55; }
+  80%  { transform: scale(1.45); opacity: 0; }
+  100% { transform: scale(1.5);  opacity: 0; }
+}
+
+@keyframes aria-bar-wave {
+  0%, 100% { transform: scaleY(0.35); }
+  50%      { transform: scaleY(1); }
+}
+
+@keyframes aria-fade-up {
+  from { opacity: 0; transform: translateY(8px); }
   to   { opacity: 1; transform: translateY(0); }
 }
 
-@keyframes slideUp {
-  from { transform: translateY(100%); }
-  to   { transform: translateY(0); }
+@layer utilities {
+  .animate-breathe {
+    animation: aria-breathe 4s ease-in-out infinite;
+  }
+  .animate-fade-up {
+    animation: aria-fade-up 0.35s ease-out both;
+  }
+  .font-display {
+    font-family: var(--font-display);
+  }
+  /* Soft variant of Fraunces — used on the giant onboarding-result digit. */
+  .font-display-soft {
+    font-family: var(--font-display);
+    font-variation-settings: "SOFT" 100, "opsz" 144;
+  }
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
 }
 
-@layer utilities {
-  .animate-fade-slide-in {
-    animation: fadeSlideIn 0.35s ease-out both;
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
   }
-  .animate-slide-up {
-    animation: slideUp 0.3s ease-out both;
-  }
+  .animate-breathe { animation: none; }
 }
