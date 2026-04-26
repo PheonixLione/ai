@@ -9,18 +9,20 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..700,0..100;1,9..144,300..700,0..100&family=IBM+Plex+Sans:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,300..800&family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
     <script>
-      // Apply theme before paint to avoid white flash on dark-mode reload.
+      // Apply theme before paint. Default is LIGHT; we only switch to dark if
+      // the user has explicitly toggled it (stored in localStorage). System
+      // preference is not honoured on first load — too many users land in
+      // unexpected dark mode otherwise.
       (function () {
         try {
           var stored = localStorage.getItem("aria_theme");
-          var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-          var resolved = stored === "dark" || stored === "light" ? stored : (prefersDark ? "dark" : "light");
-          if (resolved === "dark") document.documentElement.classList.add("dark");
+          if (stored === "dark") document.documentElement.classList.add("dark");
         } catch (e) { /* ignore */ }
       })();
     </script>
+    <script src="https://accounts.google.com/gsi/client" async></script>
   </head>
   <body>
     <div id="root"></div>
