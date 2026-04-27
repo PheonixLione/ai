@@ -1,32 +1,24 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 type Theme = "light" | "dark";
-type ThemePreference = Theme | "system";
 
 const STORAGE_KEY = "aria_theme";
 
 type ThemeContextValue = {
   /** The actual class currently applied to <html>. */
   theme: Theme;
-  /** What the user picked (may be "system"). */
-  preference: ThemePreference;
-  /** Set preference; persists to localStorage. */
-  setPreference: (next: ThemePreference) => void;
-  /** Quick toggle that resolves system → opposite. */
+  /** Set theme; persists to localStorage. */
+  setTheme: (next: Theme) => void;
+  /** Quick toggle between light and dark. */
   toggle: () => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-function readSystem(): Theme {
+function readStored(): Theme {
   if (typeof window === "undefined") return "light";
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-function readStoredPreference(): ThemePreference {
-  if (typeof window === "undefined") return "system";
   const v = window.localStorage.getItem(STORAGE_KEY);
-  return v === "dark" || v === "light" ? v : "system";
+  return v === "dark" ? "dark" : "light";
 }
 
 function applyClass(theme: Theme) {
@@ -41,37 +33,24 @@ function applyClass(theme: Theme) {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [preference, setPreferenceState] = useState<ThemePreference>(() => readStoredPreference());
-  const [systemTheme, setSystemTheme] = useState<Theme>(() => readSystem());
+  const [theme, setThemeState] = useState<Theme>(() => readStored());
 
-  // Watch the OS-level preference so users who are on "system" still flip when their OS does.
-  useEffect(() => {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const handler = (e: MediaQueryListEvent) => setSystemTheme(e.matches ? "dark" : "light");
-    mq.addEventListener("change", handler);
-    return () => mq.removeEventListener("change", handler);
-  }, []);
-
-  const theme: Theme = preference === "system" ? systemTheme : preference;
-
-  // Sync class + meta whenever the resolved theme changes.
   useEffect(() => {
     applyClass(theme);
   }, [theme]);
 
-  const setPreference = useCallback((next: ThemePreference) => {
-    setPreferenceState(next);
+  const setTheme = useCallback((next: Theme) => {
+    setThemeState(next);
     try {
-      if (next === "system") window.localStorage.removeItem(STORAGE_KEY);
-      else window.localStorage.setItem(STORAGE_KEY, next);
+      window.localStorage.setItem(STORAGE_KEY, next);
     } catch { /* ignore quota errors */ }
   }, []);
 
   const toggle = useCallback(() => {
-    setPreference(theme === "dark" ? "light" : "dark");
-  }, [theme, setPreference]);
+    setTheme(theme === "dark" ? "light" : "dark");
+  }, [theme, setTheme]);
 
-  const value = useMemo<ThemeContextValue>(() => ({ theme, preference, setPreference, toggle }), [theme, preference, setPreference, toggle]);
+  const value = useMemo<ThemeContextValue>(() => ({ theme, setTheme, toggle }), [theme, setTheme, toggle]);
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

@@ -1,6 +1,6 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 
-type Variant = "primary" | "ghost" | "outline" | "soft" | "danger";
+type Variant = "primary" | "secondary" | "ghost" | "outline" | "soft" | "danger";
 type Size = "sm" | "md" | "lg";
 
 const base =
@@ -15,6 +15,8 @@ const sizeClasses: Record<Size, string> = {
 const variantClasses: Record<Variant, string> = {
   primary:
     "bg-coral text-bone hover:bg-coral-strong shadow-lg shadow-coral/25 dark:shadow-coral/15",
+  secondary:
+    "bg-coffee text-bone hover:opacity-90 shadow-md shadow-coffee/15",
   ghost:
     "bg-transparent text-coffee/80 hover:text-coffee hover:bg-line/40",
   outline:

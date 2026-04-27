@@ -67,10 +67,24 @@ export function VoiceOrb({ state, micVolume = 0, size = 200 }: VoiceOrbProps) {
         />
       )}
 
+      {/* Connecting: slow, friendly pulse — signals "loading, not broken" */}
+      {isConnecting && (
+        <motion.span
+          className="absolute rounded-full"
+          style={{
+            width: innerSize + 28,
+            height: innerSize + 28,
+            background: "radial-gradient(circle, color-mix(in oklab, var(--color-coral) 28%, transparent) 0%, transparent 70%)",
+          }}
+          animate={{ scale: [1, 1.06, 1], opacity: [0.35, 0.75, 0.35] }}
+          transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }}
+        />
+      )}
+
       <motion.div
         animate={{ scale }}
         transition={{ type: "tween", ease: "easeOut", duration: 0.08 }}
-        className={`relative flex items-center justify-center rounded-full ${isIdle ? "animate-breathe" : ""}`}
+        className={`relative flex items-center justify-center rounded-full ${isIdle || isConnecting ? "animate-breathe" : ""}`}
         style={{
           width: innerSize,
           height: innerSize,

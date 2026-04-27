@@ -2,12 +2,14 @@ import { Router } from "express";
 import { pool } from "@workspace/db";
 import { logger } from "../lib/logger";
 import { extractUserIdFromAuthHeader } from "../lib/jwt-utils";
-import { getLatestFluencyScore, getEarliestFluencyScore, getFluencyHistory, getUserMemories, saveUserMemory, deleteUserMemory } from "../db";
+import { getLatestFluencyScore, getEarliestFluencyScore, getFluencyHistory, getUserMemories, saveUserMemory, deleteUserMemory, getUserVocabulary } from "../db";
 
 const MEMORY_KEY_ALLOWLIST = new Set([
   "name", "nickname", "age", "city", "country", "job", "hobby", "hobbies",
   "goal", "english_goal", "native_language", "interests", "family",
   "personality", "learning_style", "favourite_topics", "level",
+  "education", "school", "university", "college", "major", "field_of_study",
+  "year", "grade", "semester",
 ]);
 
 const SUMMARIES_PAGE_LIMIT = 100;
@@ -87,8 +89,11 @@ router.get("/dashboard", async (req, res) => {
         [userId]
       ),
       pool.query<{ practiced_date: string }>(
+        // Practice days come from session_summaries (only real, completed practice sessions).
+        // session_logs would also include onboarding and aborted/short sessions, which the user
+        // explicitly does not want counted as "practice".
         `SELECT DISTINCT DATE(created_at AT TIME ZONE $2) AS practiced_date
-         FROM session_logs
+         FROM session_summaries
          WHERE user_id = $1
            AND (created_at AT TIME ZONE $2) >= date_trunc('week', NOW() AT TIME ZONE $2)
            AND (created_at AT TIME ZONE $2) < date_trunc('week', NOW() AT TIME ZONE $2) + INTERVAL '7 days'`,
@@ -106,7 +111,10 @@ router.get("/dashboard", async (req, res) => {
       getEarliestFluencyScore(userId),
       getFluencyHistory(userId),
       pool.query<{ total_sessions: string }>(
-        `SELECT COUNT(*) AS total_sessions FROM session_logs WHERE user_id = $1`,
+        // "Sessions" stat counts real completed practice — not onboarding/assessment,
+        // not aborted/refreshed sessions. session_summaries is only created when the
+        // session ran past 60s with meaningful activity and wasn't onboarding.
+        `SELECT COUNT(*) AS total_sessions FROM session_summaries WHERE user_id = $1`,
         [userId]
       ),
       pool.query(
@@ -259,6 +267,18 @@ router.delete("/memories/:key", async (req, res) => {
   } catch (err) {
     logger.error({ err }, "Failed to delete memory");
     res.status(500).json({ error: "Failed to delete memory" });
+  }
+});
+
+router.get("/vocabulary", async (req, res) => {
+  const userId = extractUserId(req.headers.authorization);
+  if (!userId) { res.status(401).json({ error: "Unauthorized" }); return; }
+  try {
+    const vocabulary = await getUserVocabulary(userId);
+    res.json({ vocabulary });
+  } catch (err) {
+    logger.error({ err }, "Failed to fetch vocabulary");
+    res.status(500).json({ error: "Failed to fetch vocabulary" });
   }
 });
 

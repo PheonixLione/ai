@@ -5,23 +5,29 @@
 
 @theme {
   /* Atelier palette — light mode (defaults) */
-  --color-bone: #F8F4EC;
-  --color-cream: #FDFAF2;
-  --color-coral: #E76F51;
-  --color-coral-strong: #CC5A3D;
-  --color-spark: #C7D67A;
-  --color-coffee: #1A1614;
-  --color-stone: #7A726A;
-  --color-line: #E5DDD0;
+  --color-bone: #EDE8DC;             /* App background — warmer, more separated from cards */
+  --color-cream: #FDFAF5;             /* Card background — clean near-white */
+  --color-coral: #E76F51;             /* Primary CTA / accent */
+  --color-coral-strong: #C85A3E;     /* Pressed / selected coral — darker for stronger separation */
+  --color-coral-tint: #FFF5F2;       /* Very light coral wash — selected scenario cards */
+  --color-spark: #C7D67A;             /* Energy accent — streak hits, success */
+  --color-coffee: #0F0D0B;            /* Primary text — near-black for max readability */
+  --color-stone: #4A4540;             /* Secondary text — darker for body-secondary */
+  --color-muted: #6B6560;             /* Tertiary text — labels, metadata, uppercase mono */
+  --color-line: #D4C9B8;              /* Card border — visible warm grey */
+  --color-line-strong: #C8BDB0;      /* Input border — slightly heavier */
 
-  /* Shared accents (don't change between modes) */
+  /* Shared accents */
   --color-error: #C44536;
   --color-amber: #E8A856;
 
-  /* Type stack */
-  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
-  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  /* Type stack — Bricolage Grotesque for display (variable, very characterful
+     at heavy weights), Geist for body (sharp + contemporary), Instrument Serif
+     reserved for the rare voice-of-Aria italic moments. */
+  --font-display: "Bricolage Grotesque", "Helvetica Neue", system-ui, sans-serif;
+  --font-sans: "Geist", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  --font-serif: "Instrument Serif", Georgia, "Times New Roman", serif;
 
   /* Radii */
   --radius-sm: 0.5rem;
@@ -29,16 +35,23 @@
   --radius-lg: 1.5rem;
 }
 
-/* Dark-mode token overrides — same names, different values. */
+/* Dark-mode token overrides — same names, different values.
+   Cards use #1E1A17 (more contrast vs the #0F0D0B background); accent colours
+   are pushed toward higher chroma so they stay vivid on the dark surface. */
 .dark {
   --color-bone: #0F0D0B;
-  --color-cream: #1A1614;
-  --color-coral: #E76F51;
-  --color-coral-strong: #F08266;
-  --color-spark: #C7D67A;
+  --color-cream: #1E1A17;
+  --color-coral: #FF8B6E;          /* brighter, more saturated for dark */
+  --color-coral-strong: #FFA489;
+  --color-coral-tint: #2A1A14;     /* dark warm tint for selected cards in dark mode */
+  --color-spark: #DDEC8E;           /* brighter chartreuse */
   --color-coffee: #F8F4EC;
-  --color-stone: #A09890;
-  --color-line: #2B2421;
+  --color-stone: #B5ADA3;           /* lighter — better readability on dark */
+  --color-muted: #8C857C;           /* tertiary text in dark mode */
+  --color-line: #3A3027;            /* more visible than before */
+  --color-line-strong: #4A3F36;    /* heavier line for inputs in dark mode */
+  --color-error: #F47A6B;
+  --color-amber: #F5BE6E;
 }
 
 @layer base {
@@ -102,6 +115,11 @@
   to   { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes aria-loading-dot {
+  0%, 80%, 100% { transform: scale(0.6); opacity: 0.45; }
+  40%           { transform: scale(1);   opacity: 1; }
+}
+
 @layer utilities {
   .animate-breathe {
     animation: aria-breathe 4s ease-in-out infinite;
@@ -111,11 +129,22 @@
   }
   .font-display {
     font-family: var(--font-display);
+    font-weight: 700;
+    letter-spacing: -0.02em;
   }
-  /* Soft variant of Fraunces — used on the giant onboarding-result digit. */
+  /* Tighter, dramatic display — used on the giant onboarding-result digit. */
   .font-display-soft {
     font-family: var(--font-display);
-    font-variation-settings: "SOFT" 100, "opsz" 144;
+    font-weight: 800;
+    font-variation-settings: "wdth" 90, "opsz" 96;
+    letter-spacing: -0.04em;
+  }
+  /* Reserved Instrument Serif italic for the "voice of Aria" moments. */
+  .font-voice {
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-weight: 400;
+    letter-spacing: -0.005em;
   }
   .font-mono-tabular {
     font-family: var(--font-mono);

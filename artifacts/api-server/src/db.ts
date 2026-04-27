@@ -428,6 +428,37 @@ export async function getSessionVocabWord(userId: number): Promise<{
   return fallback.rows[0] ?? null;
 }
 
+export async function getUserVocabulary(userId: number): Promise<Array<{
+  word: string;
+  definition: string | null;
+  example_sentence: string | null;
+  category: string | null;
+  difficulty: string | null;
+  taught_at: string;
+}>> {
+  const result = await pool.query<{
+    word: string;
+    definition: string | null;
+    example_sentence: string | null;
+    category: string | null;
+    difficulty: string | null;
+    taught_at: string;
+  }>(
+    `SELECT uv.word,
+            vb.definition,
+            vb.example_sentence,
+            vb.category,
+            vb.difficulty,
+            uv.taught_at
+       FROM user_vocabulary uv
+  LEFT JOIN vocabulary_bank vb ON vb.word = uv.word
+      WHERE uv.user_id = $1
+   ORDER BY uv.taught_at DESC`,
+    [userId]
+  );
+  return result.rows;
+}
+
 export async function markVocabularyTaught(userId: number, word: string): Promise<void> {
   await pool.query(
     `INSERT INTO user_vocabulary (user_id, word, taught_at)
@@ -506,8 +537,25 @@ function getTodayInTimezone(tz: string | null): string {
   return new Date().toISOString().split("T")[0];
 }
 
+// Normalize whatever pg returns for a DATE column (Date object on most installs,
+// possibly a string) into a YYYY-MM-DD string in the user's local timezone.
+// Without this, "last_session_date === today" compares Date vs string and is
+// always false, which broke the same-day early-return and reset streaks to 1
+// every time a user took a second session in one day.
+function dateToLocalYMD(d: Date | string, tz: string | null): string {
+  const date = typeof d === "string" ? new Date(d) : d;
+  try {
+    if (tz) {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(date);
+    }
+  } catch {
+    // fall through
+  }
+  return date.toISOString().split("T")[0];
+}
+
 export async function updateUserStreak(userId: number): Promise<void> {
-  const result = await pool.query<{ current_streak: number; longest_streak: number; last_session_date: string | null; timezone: string | null }>(
+  const result = await pool.query<{ current_streak: number; longest_streak: number; last_session_date: Date | string | null; timezone: string | null }>(
     `SELECT current_streak, longest_streak, last_session_date, timezone FROM users WHERE id = $1`,
     [userId]
   );
@@ -515,15 +563,17 @@ export async function updateUserStreak(userId: number): Promise<void> {
 
   const { current_streak, longest_streak, last_session_date, timezone } = result.rows[0];
   const today = getTodayInTimezone(timezone);
+  const lastLocal = last_session_date ? dateToLocalYMD(last_session_date, timezone) : null;
 
-  if (last_session_date === today) {
+  // Same-day re-entry: leave streak alone, do not reset and do not increment.
+  if (lastLocal === today) {
     return;
   }
 
   let newStreak: number;
-  if (last_session_date) {
-    const last = new Date(last_session_date);
-    const todayDate = new Date(today);
+  if (lastLocal) {
+    const last = new Date(lastLocal + "T00:00:00Z");
+    const todayDate = new Date(today + "T00:00:00Z");
     const diffDays = Math.round((todayDate.getTime() - last.getTime()) / 86400000);
     newStreak = diffDays === 1 ? current_streak + 1 : 1;
   } else {

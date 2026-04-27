@@ -158,11 +158,12 @@ gcloud run deploy api-server \
   --port=8080 \
   --min-instances=1 \
   --max-instances=10 \
+  --concurrency=1 \
   --memory=512Mi \
   --cpu=1 \
   --timeout=3600 \
   --session-affinity \
-  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,DATABASE_URL=DATABASE_URL:latest,JWT_SECRET=JWT_SECRET:latest" \
+  --set-secrets="DATABASE_URL=DATABASE_URL:latest,JWT_SECRET=JWT_SECRET:latest" \
   --set-env-vars="NODE_ENV=production" \
   --allow-unauthenticated
 ```

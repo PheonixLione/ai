@@ -1,15 +1,13 @@
 import { logger } from "./logger";
 
 // ── Tunable limits ───────────────────────────────────────────────────────────
-export const MAX_SESSION_DURATION_MS    = 15 * 60 * 1000;   // hard 15-min cap per session
-export const SESSION_WARNING_MS         = 13 * 60 * 1000;   // 2-min warning before cap
+export const MAX_SESSION_DURATION_MS    = 9 * 60 * 1000;    // hard 9-min cap (Vertex AI session limit is 10 min)
+export const SESSION_WARNING_MS         = 7 * 60 * 1000;    // 2-min warning before cap
 export const DAILY_SESSION_LIMIT        = 4;                // sessions/user/UTC-day (admins exempt)
 export const DAILY_AUDIO_LIMIT_SECONDS  = 3600;             // 1 hour wall-clock practice/user/UTC-day (admins exempt)
 export const MAX_CHUNKS_PER_SECOND      = 100;              // mic chunks/sec — real speech is ~20
-export const FAILURE_BLOCK_THRESHOLD    = 3;                // 1007s in window → block
-export const FAILURE_WINDOW_MS          = 10 * 60 * 1000;   // sliding window for failures
-export const FAILURE_BLOCK_DURATION_MS  = 30 * 60 * 1000;   // block duration after threshold
-export const MIN_ACCOUNT_AGE_MS         = 60 * 1000;        // accounts must be ≥ 1 min old
+export const FAILURE_WINDOW_MS          = 10 * 60 * 1000;   // sliding window for failure logging only
+export const MIN_ACCOUNT_AGE_MS         = 2 * 1000;         // accounts must be ≥ 2 sec old
 
 // Sample-rate constants for cost accounting (16-bit mono PCM)
 const INPUT_BYTES_PER_SECOND  = 16_000 * 2;  // we send 16kHz to Gemini
@@ -19,7 +17,7 @@ const OUTPUT_BYTES_PER_SECOND = 24_000 * 2;  // Gemini sends 24kHz to us
 type ConcurrentSlot = { sessionId: string; acquiredAt: number };
 const activeSessions = new Map<number, ConcurrentSlot>();
 
-type FailureRecord = { failures: number[]; blockedUntil: number | null };
+type FailureRecord = { failures: number[] };
 const failureTracking = new Map<number, FailureRecord>();
 
 // Periodic GC so neither map grows unbounded
@@ -33,8 +31,7 @@ setInterval(() => {
   }
   for (const [userId, rec] of failureTracking) {
     const inWindow = rec.failures.some((t) => t > now - FAILURE_WINDOW_MS);
-    const stillBlocked = rec.blockedUntil != null && rec.blockedUntil > now;
-    if (!inWindow && !stillBlocked) failureTracking.delete(userId);
+    if (!inWindow) failureTracking.delete(userId);
   }
 }, 5 * 60 * 1000).unref();
 
@@ -63,29 +60,19 @@ export function releaseConcurrentSlot(userId: number, sessionId: string): void {
   }
 }
 
-// ── Failure tracking / abuse blocking ───────────────────────────────────────
-export function recordSessionFailure(userId: number): { newlyBlocked: boolean; failuresInWindow: number } {
+// ── Failure tracking (monitoring only — no longer blocks users) ─────────────
+export function recordSessionFailure(userId: number): { failuresInWindow: number } {
   const now = Date.now();
-  const rec = failureTracking.get(userId) ?? { failures: [], blockedUntil: null };
+  const rec = failureTracking.get(userId) ?? { failures: [] };
   rec.failures = rec.failures.filter((t) => t > now - FAILURE_WINDOW_MS);
   rec.failures.push(now);
-  let newlyBlocked = false;
-  if (rec.failures.length >= FAILURE_BLOCK_THRESHOLD && (rec.blockedUntil == null || rec.blockedUntil < now)) {
-    rec.blockedUntil = now + FAILURE_BLOCK_DURATION_MS;
-    newlyBlocked = true;
-  }
   failureTracking.set(userId, rec);
-  return { newlyBlocked, failuresInWindow: rec.failures.length };
+  logger.warn({ userId, failuresInWindow: rec.failures.length }, "Session failure recorded (monitoring only — user not blocked)");
+  return { failuresInWindow: rec.failures.length };
 }
 
-export function isUserBlocked(userId: number): { blocked: boolean; remainingSec?: number } {
-  const rec = failureTracking.get(userId);
-  if (!rec?.blockedUntil) return { blocked: false };
-  const now = Date.now();
-  if (rec.blockedUntil > now) {
-    return { blocked: true, remainingSec: Math.ceil((rec.blockedUntil - now) / 1000) };
-  }
-  rec.blockedUntil = null;
+// Retained for caller compatibility — always returns not-blocked.
+export function isUserBlocked(_userId: number): { blocked: boolean; remainingSec?: number } {
   return { blocked: false };
 }
 

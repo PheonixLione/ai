@@ -56,7 +56,7 @@ function formatDate(iso: string): string {
 function StatCard({ label, value }: { label: string; value: string | number }) {
   return (
     <Card className="p-4 sm:p-5">
-      <p className="font-display-soft font-light text-[2.25rem] sm:text-[2.5rem] leading-none text-coral tabular-nums">
+      <p className="font-display-soft text-[2.25rem] sm:text-[2.5rem] leading-none text-coral tabular-nums">
         {value}
       </p>
       <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone mt-2">{label}</p>
@@ -74,7 +74,7 @@ function FluencyCard({ score, earliestScore }: { score: number; earliestScore: n
   return (
     <Card className="p-5 space-y-3">
       <div className="flex items-baseline justify-between">
-        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Your current level</h2>
+        <h2 className="font-display text-coffee text-base">Your current level</h2>
         <div className="flex items-baseline gap-1">
           <span className="font-mono-tabular font-bold text-coffee text-2xl">{score}</span>
           <span className="font-mono text-stone text-xs">/10</span>
@@ -107,7 +107,7 @@ function FluencyChart({ history }: { history: FluencyPoint[] }) {
   if (history.length < 2) {
     return (
       <Card className="p-5 space-y-2">
-        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Fluency over time</h2>
+        <h2 className="font-display text-coffee text-base">Fluency over time</h2>
         <p className="text-sm text-stone text-center py-6">Complete at least 2 sessions to see your trend.</p>
       </Card>
     );
@@ -146,7 +146,7 @@ function FluencyChart({ history }: { history: FluencyPoint[] }) {
   return (
     <Card className="p-5 space-y-3">
       <div className="flex items-baseline justify-between">
-        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Fluency over time</h2>
+        <h2 className="font-display text-coffee text-base">Fluency over time</h2>
         <span className="font-mono text-[11px] text-stone">{history.length} sessions</span>
       </div>
       <div className="w-full overflow-hidden">
@@ -232,7 +232,7 @@ function SkillBreakdownCard({ breakdown }: { breakdown: FluencyBreakdown }) {
   return (
     <Card className="p-5 space-y-4">
       <div className="flex items-baseline justify-between">
-        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Skills breakdown</h2>
+        <h2 className="font-display text-coffee text-base">Skills breakdown</h2>
         <span className="font-mono text-[10px] uppercase tracking-wider text-stone">Last session</span>
       </div>
       <div className="space-y-3.5">
@@ -270,17 +270,27 @@ function MistakeBar({ label, count, max }: { label: string; count: number; max: 
 
 type MemoryEntry = { key: string; value: string };
 type SummaryEntry = { id: number; summary: string; created_at: string };
+type VocabEntry = {
+  word: string;
+  definition: string | null;
+  example_sentence: string | null;
+  category: string | null;
+  difficulty: string | null;
+  taught_at: string;
+};
 
 function MemoryTab({ token }: { token: string }) {
   const apiBase = getApiBase();
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [summaries, setSummaries] = useState<SummaryEntry[]>([]);
+  const [vocabulary, setVocabulary] = useState<VocabEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const [expandedSummaryId, setExpandedSummaryId] = useState<number | null>(null);
+  const [expandedWord, setExpandedWord] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [confirmDeleteSummaryId, setConfirmDeleteSummaryId] = useState<number | null>(null);
 
@@ -292,9 +302,11 @@ function MemoryTab({ token }: { token: string }) {
     Promise.all([
       fetch(`${apiBase}/api/memories`, { headers: authHeaders }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ memories: MemoryEntry[] }>; }),
       fetch(`${apiBase}/api/memories/summaries`, { headers: authHeaders }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ summaries: SummaryEntry[] }>; }),
-    ]).then(([m, s]) => {
+      fetch(`${apiBase}/api/vocabulary`, { headers: authHeaders }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ vocabulary: VocabEntry[] }>; }),
+    ]).then(([m, s, v]) => {
       setMemories(m.memories ?? []);
       setSummaries(s.summaries ?? []);
+      setVocabulary(v.vocabulary ?? []);
       setLoading(false);
     }).catch((err: unknown) => {
       setFetchError(err instanceof Error ? err.message : "Failed to load memory");
@@ -378,9 +390,70 @@ function MemoryTab({ token }: { token: string }) {
       )}
 
       {!loading && !fetchError && (
+        <Card className="p-5 space-y-3">
+          <div className="flex items-baseline justify-between">
+            <h3 className="font-display text-coffee text-base">Vocabulary you've learned</h3>
+            {vocabulary.length > 0 && (
+              <span className="font-mono text-[11px] text-stone">
+                {vocabulary.length} word{vocabulary.length === 1 ? "" : "s"}
+              </span>
+            )}
+          </div>
+          {vocabulary.length === 0 ? (
+            <p className="text-sm text-stone text-center py-6">
+              No words yet — Aria will introduce one each session as you practice.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {vocabulary.map((v) => {
+                const isOpen = expandedWord === v.word;
+                return (
+                  <div key={v.word} className="w-full sm:w-auto">
+                    <button
+                      onClick={() => setExpandedWord(isOpen ? null : v.word)}
+                      className={`px-3 py-1.5 rounded-full text-sm font-voice transition-colors min-h-[36px] ${
+                        isOpen
+                          ? "bg-coral text-bone"
+                          : "bg-bone border border-line text-coffee hover:border-coral"
+                      }`}
+                    >
+                      {v.word}
+                    </button>
+                    <AnimatePresence>
+                      {isOpen && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: "auto" }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="mt-2 w-full sm:w-[320px] rounded-[var(--radius-md)] bg-bone border border-line p-3 space-y-2 overflow-hidden"
+                        >
+                          {v.definition && (
+                            <p className="text-sm text-coffee leading-snug">{v.definition}</p>
+                          )}
+                          {v.example_sentence && (
+                            <p className="text-xs text-stone italic leading-snug">
+                              "{v.example_sentence}"
+                            </p>
+                          )}
+                          <p className="font-mono text-[10px] uppercase tracking-wider text-stone pt-1 border-t border-line">
+                            Learned {formatDate(v.taught_at)}
+                          </p>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {!loading && !fetchError && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <Card className="p-5 space-y-3">
-            <h3 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>What Aria remembers</h3>
+            <h3 className="font-display text-coffee text-base">What Aria remembers</h3>
             {memories.length === 0 ? (
               <p className="text-sm text-stone text-center py-6">No memories saved yet.</p>
             ) : (
@@ -417,7 +490,7 @@ function MemoryTab({ token }: { token: string }) {
                         <Button size="sm" variant="ghost" onClick={() => setEditingKey(null)}>Cancel</Button>
                       </div>
                     ) : (
-                      <p className="font-display italic text-coffee text-sm leading-snug" style={{ fontVariationSettings: '"opsz" 144' }}>{m.value}</p>
+                      <p className="font-voice text-coffee text-base leading-snug">{m.value}</p>
                     )}
                     {confirmDeleteKey === m.key && (
                       <div className="flex items-center gap-2 pt-2 border-t border-line">
@@ -433,7 +506,7 @@ function MemoryTab({ token }: { token: string }) {
           </Card>
 
           <Card className="p-5 space-y-3">
-            <h3 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Session history</h3>
+            <h3 className="font-display text-coffee text-base">Session history</h3>
             {summaries.length === 0 ? (
               <p className="text-sm text-stone text-center py-6">No session summaries yet.</p>
             ) : (
@@ -467,9 +540,8 @@ function MemoryTab({ token }: { token: string }) {
                           animate={{ opacity: 1, height: "auto" }}
                           exit={{ opacity: 0, height: 0 }}
                           transition={{ duration: 0.2 }}
-                          className="font-display italic text-coffee text-sm leading-relaxed pl-5 overflow-hidden"
-                          style={{ fontVariationSettings: '"opsz" 144' }}
-                        >
+                          className="font-voice text-coffee text-base leading-relaxed pl-5 overflow-hidden"
+                                                 >
                           {s.summary}
                         </motion.p>
                       )}
@@ -543,14 +615,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
 
   return (
     <div className="min-h-[100dvh] bg-bone text-coffee flex flex-col relative overflow-x-hidden">
-      <svg
-        className="absolute -top-32 -right-32 w-[28rem] h-[28rem] opacity-[0.06] pointer-events-none text-coral hidden sm:block"
-        viewBox="0 0 400 400" fill="none" aria-hidden
-      >
-        <circle cx="200" cy="200" r="170" stroke="currentColor" strokeWidth="48" />
-      </svg>
-
-      <div className="relative z-10 flex flex-col flex-1 max-w-3xl mx-auto w-full px-5 md:px-8 py-6 pb-24 md:pb-10 gap-6">
+      <div className="relative z-10 flex flex-col flex-1 max-w-3xl mx-auto w-full px-5 md:px-8 py-6 pb-24 md:pb-10 gap-7">
         <header className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -564,7 +629,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
             </button>
             <div className="min-w-0">
               <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone">Your progress</p>
-              <h1 className="font-display italic text-2xl text-coffee truncate" style={{ fontVariationSettings: '"opsz" 144' }}>
+              <h1 className="font-display text-2xl text-coffee truncate">
                 {activeTab === "memory" ? "Memory" : activeTab === "sessions" ? "Sessions" : activeTab === "mistakes" ? "Mistakes" : "Overview"}
               </h1>
             </div>
@@ -651,12 +716,12 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                   {data.recentSummary ? (
                     <Card className="p-5 space-y-3">
                       <div className="flex items-baseline gap-2">
-                        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Most recent session</h2>
+                        <h2 className="font-display text-coffee text-base">Most recent session</h2>
                         {data.sessions[0] && (
                           <span className="ml-auto font-mono text-[11px] text-stone">{formatDate(data.sessions[0].created_at)}</span>
                         )}
                       </div>
-                      <p className="font-display italic text-coffee text-sm leading-relaxed" style={{ fontVariationSettings: '"opsz" 144' }}>
+                      <p className="font-voice text-coffee text-lg leading-relaxed">
                         {data.recentSummary}
                       </p>
                     </Card>
@@ -668,7 +733,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
 
                   {data.topMistakes.length > 0 && (
                     <Card className="p-5 space-y-4">
-                      <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Mistake breakdown</h2>
+                      <h2 className="font-display text-coffee text-base">Mistake breakdown</h2>
                       <div className="space-y-3">
                         {data.topMistakes.slice(0, 5).map((m) => (
                           <MistakeBar key={m.mistakeType} label={m.mistakeType} count={m.count} max={maxMistakeCount} />
@@ -679,7 +744,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
 
                   {data.recentErrors.length > 0 && (
                     <Card className="p-5 space-y-3">
-                      <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Recent corrections</h2>
+                      <h2 className="font-display text-coffee text-base">Recent corrections</h2>
                       <div className="space-y-3">
                         {data.recentErrors.slice(0, 5).map((e, i) => (
                           <div key={i} className="rounded-[var(--radius-md)] bg-bone border border-line p-3.5 space-y-2">
@@ -726,7 +791,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                           </div>
                           <span className="font-mono text-[11px] text-stone">{formatDate(s.created_at)}</span>
                         </div>
-                        <p className="font-display italic text-coffee text-sm leading-relaxed" style={{ fontVariationSettings: '"opsz" 144' }}>{s.summary}</p>
+                        <p className="font-voice text-coffee text-base leading-relaxed">{s.summary}</p>
                       </Card>
                     ))
                   )}
@@ -747,7 +812,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                   ) : (
                     <>
                       <Card className="p-5 space-y-4">
-                        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>Mistakes by category</h2>
+                        <h2 className="font-display text-coffee text-base">Mistakes by category</h2>
                         <div className="space-y-3.5">
                           {data.topMistakes.map((m) => (
                             <MistakeBar key={m.mistakeType} label={m.mistakeType} count={m.count} max={maxMistakeCount} />
@@ -756,7 +821,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                       </Card>
 
                       <Card className="p-5 space-y-3">
-                        <h2 className="font-display italic text-coffee text-base" style={{ fontVariationSettings: '"opsz" 144' }}>All corrections</h2>
+                        <h2 className="font-display text-coffee text-base">All corrections</h2>
                         <div className="space-y-3">
                           {data.recentErrors.map((e, i) => (
                             <div key={i} className="rounded-[var(--radius-md)] bg-bone border border-line p-3.5 space-y-2">

@@ -408,6 +408,7 @@ export default function App() {
   const [showSkipButton, setShowSkipButton] = useState(false);
 
   const [sessionState, setSessionState] = useState<SessionState>("idle");
+  const [connectingExtended, setConnectingExtended] = useState(false);
   const [statusText, setStatusText] = useState("Press 'Start Training' to begin");
   const [micVolume, setMicVolume] = useState(0);
   const [micRmsDebug, setMicRmsDebug] = useState(0);
@@ -627,6 +628,9 @@ export default function App() {
         activeSourcesRef.current.delete(source);
         if (activeSourcesRef.current.size === 0 && turnCompleteReceivedRef.current) {
           turnCompleteReceivedRef.current = false;
+          // Audio has fully drained — safe to reset playback timers for the next turn
+          nextPlayTimeRef.current = 0;
+          isFirstChunkOfTurnRef.current = true;
           isAiSpeakingRef.current = false;
           // Keep AudioContext alive for mic capture after AI stops speaking
           if (audioCtxRef.current?.state === "suspended") {
@@ -805,19 +809,21 @@ export default function App() {
         enqueueAiAudio(msg.data as string, msg.mimeType as string | undefined);
       } else if (type === "turnComplete") {
         setCorrectionPrompt(null);
-        nextPlayTimeRef.current = 0;
-        isFirstChunkOfTurnRef.current = true;
         // Ensure AudioContext is running so the mic analyser works immediately
         if (audioCtxRef.current?.state === "suspended") {
           audioCtxRef.current.resume().catch(() => {});
         }
         if (activeSourcesRef.current.size === 0) {
+          // Nothing still playing — safe to reset immediately for the next turn
+          nextPlayTimeRef.current = 0;
+          isFirstChunkOfTurnRef.current = true;
           isAiSpeakingRef.current = false;
           if (isMicActiveRef.current) {
             setSessionState("listening");
             setStatusText("Speak naturally — pause when done");
           }
         } else {
+          // Audio still draining — defer reset to source.onended to avoid overlap
           turnCompleteReceivedRef.current = true;
         }
       } else if (type === "grammar_correction") {
@@ -1016,10 +1022,11 @@ export default function App() {
       let speechFrameCount = 0;
       let rmsUpdateCounter = 0;
       const SPEECH_THRESHOLD = 0.008;
-      const SILENCE_FRAMES_TO_END = scenarioOverride === "onboarding" ? 30 : 18;
-      // onboarding: ~1500ms silence before ending turn
-      // regular: ~900ms silence before ending turn
-      const MIN_SPEECH_FRAMES = 6;      // user must speak ≥ ~300ms before activityEnd can fire
+      const SILENCE_FRAMES_TO_END = scenarioOverride === "onboarding" ? 40 : 24;
+      // onboarding: ~1700ms silence before ending turn (back to original — earlier
+      //   "stuck listening" complaint was actually a model-side tool-call loop, not VAD)
+      // regular: ~1000ms silence before ending turn
+      const MIN_SPEECH_FRAMES = 8;      // user must speak ≥ ~400ms before activityEnd can fire
       let prevBargeInActive = false;
       let suppressedFrameCount = 0;
 
@@ -1242,6 +1249,16 @@ export default function App() {
     prevSessionStateRef.current = sessionState;
   }, [sessionState, token, fetchStreakData]);
 
+  // After 5 seconds in "connecting", switch the loading copy to a longer reassurance.
+  useEffect(() => {
+    if (sessionState !== "connecting") {
+      setConnectingExtended(false);
+      return;
+    }
+    const id = window.setTimeout(() => setConnectingExtended(true), 5000);
+    return () => window.clearTimeout(id);
+  }, [sessionState]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === "Space" && !e.repeat && sessionActiveRef.current) {
@@ -1397,7 +1414,9 @@ export default function App() {
             <h2 className="font-voice text-3xl sm:text-4xl text-coffee">
               {sessionState === "listening" ? "I'm listening." :
                sessionState === "ai-speaking" ? "Take your time…" :
-               sessionState === "connecting" ? "Setting things up…" :
+               sessionState === "connecting"
+                 ? (connectingExtended ? "Almost ready… this can take a few seconds" : "Aria is warming up…")
+                 :
                "Coach Aria is listening"}
             </h2>
           </div>
@@ -1405,8 +1424,23 @@ export default function App() {
           <VoiceOrb state={sessionState} micVolume={micVolume} size={220} />
 
           <div className="space-y-3 max-w-sm">
-            <p className="font-voice text-xl text-stone min-h-[1.75rem]">{statusText}</p>
-            {sessionState !== "idle" && sessionState !== "error" && (
+            {sessionState === "connecting" ? (
+              <div className="flex justify-center items-center gap-1.5 h-7" aria-label="Loading">
+                {[0, 1, 2].map((i) => (
+                  <span
+                    key={i}
+                    className="w-2 h-2 rounded-full bg-coral/70"
+                    style={{
+                      animation: "aria-loading-dot 1.2s ease-in-out infinite",
+                      animationDelay: `${i * 0.18}s`,
+                    }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="font-voice text-xl text-stone min-h-[1.75rem]">{statusText}</p>
+            )}
+            {sessionState !== "idle" && sessionState !== "error" && sessionState !== "connecting" && (
               <div className="flex gap-[3px] items-center justify-center h-5">
                 {Array.from({ length: 24 }).map((_, i) => (
                   <span
@@ -1654,7 +1688,9 @@ export default function App() {
             <h1 className="font-voice text-coffee text-3xl md:text-4xl leading-tight">
               {sessionState === "listening" ? "I'm listening." :
                sessionState === "ai-speaking" ? "Take your time…" :
-               sessionState === "connecting" ? "Setting things up…" :
+               sessionState === "connecting"
+                 ? (connectingExtended ? "Almost ready… this can take a few seconds" : "Aria is warming up…")
+                 :
                sessionState === "error" ? "Something went off." :
                "Ready when you are."}
             </h1>
@@ -1669,8 +1705,23 @@ export default function App() {
         {isActive && <VoiceOrb state={sessionState} micVolume={micVolume} size={220} />}
 
         <div className="space-y-2.5 max-w-md w-full">
-          <p className="text-stone text-sm md:text-base min-h-[1.5rem] leading-snug break-words font-sans">{statusText}</p>
-          {isActive && sessionState !== "error" && (
+          {sessionState === "connecting" ? (
+            <div className="flex justify-center items-center gap-1.5 h-6" aria-label="Loading">
+              {[0, 1, 2].map((i) => (
+                <span
+                  key={i}
+                  className="w-2 h-2 rounded-full bg-coral/70"
+                  style={{
+                    animation: "aria-loading-dot 1.2s ease-in-out infinite",
+                    animationDelay: `${i * 0.18}s`,
+                  }}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="text-stone text-sm md:text-base min-h-[1.5rem] leading-snug break-words font-sans">{statusText}</p>
+          )}
+          {isActive && sessionState !== "error" && sessionState !== "connecting" && (
             <div className="flex gap-[3px] items-center justify-center h-5">
               {Array.from({ length: 28 }).map((_, i) => (
                 <span
@@ -1887,7 +1938,9 @@ export default function App() {
             <p className="text-stone text-xs select-none">
               {sessionState === "ai-speaking" ? "Stop Aria, or hold to speak over her" :
                sessionState === "listening" ? "Speak naturally — pause when done" :
-               sessionState === "connecting" ? "Connecting…" : ""}
+               sessionState === "connecting"
+                 ? (connectingExtended ? "Almost ready… this can take a few seconds" : "Aria is warming up…")
+                 : ""}
             </p>
             <Button variant="outline" size="md" onClick={() => stopSession()}>End session</Button>
           </div>
