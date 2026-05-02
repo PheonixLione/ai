@@ -45,8 +45,18 @@ Thumbs.db
 .github/instructions/nx.instructions.md
 
 # Replit
+.replit
+.replitignore
+.replit-artifact/
+attached_assets/
 .cache/
 .local/
+
+# Temp artifacts
+*.tmp.js
+graphify-out/
+CLAUDE.original.md
+img.jpeg
 
 # Environment files
 .env
