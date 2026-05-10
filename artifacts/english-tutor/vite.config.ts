@@ -22,6 +22,15 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // Stable vendor chunks so browsers keep cached copies across app deploys.
+        manualChunks: {
+          "vendor-react": ["react", "react-dom"],
+          "vendor-motion": ["motion/react"],
+        },
+      },
+    },
   },
   server: {
     port: 5173,

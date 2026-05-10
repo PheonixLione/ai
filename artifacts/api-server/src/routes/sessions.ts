@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { timingSafeEqual } from "crypto";
 import { logger } from "../lib/logger";
-import { saveSessionFluency, getMostRecentSessionId, getFluencyScoreDistribution } from "../db";
+import { saveSessionFluency, getMostRecentSessionId, getFluencyScoreDistribution, getSessionSummaryIdBySessionId } from "../db";
 import { extractUserIdFromAuthHeader, verifyJwt } from "../lib/jwt-utils";
 
 const router = Router();
@@ -146,17 +146,24 @@ router.post("/sessions/fluency", async (req, res) => {
     return;
   }
 
-  const { pauseMs, avgWords, vocabRatio, turnCount } = req.body as {
+  const { pauseMs, avgWords, vocabRatio, turnCount, sessionId } = req.body as {
     pauseMs?: number;
     avgWords?: number;
     vocabRatio?: number;
     turnCount?: number;
+    sessionId?: string;
   };
 
   if (pauseMs == null || avgWords == null || vocabRatio == null) {
     res.status(400).json({ error: "Missing required fields: pauseMs, avgWords, vocabRatio" });
     return;
   }
+
+  // Reject malformed session_id (16 hex chars from the WS-level randomBytes(8))
+  const sanitizedSessionId =
+    typeof sessionId === "string" && /^[a-f0-9]{1,64}$/i.test(sessionId)
+      ? sessionId
+      : null;
 
   // Guard against non-finite or out-of-range inputs that would corrupt stored scores
   const isFinitePositive = (v: number) => Number.isFinite(v) && v >= 0;
@@ -175,13 +182,35 @@ router.post("/sessions/fluency", async (req, res) => {
 
   try {
     const { total: fluencyScore, breakdown } = computeFluencyScore(pauseMs, avgWords, vocabRatio, turnCount);
-    const sessionId = await getMostRecentSessionId(userId);
 
-    if (sessionId != null) {
-      await saveSessionFluency(sessionId, fluencyScore, breakdown);
+    // Find the right session_summary row to attach the score to.
+    // Priority: explicit session_id (passed by browser, captured from `ready` message)
+    //   → look it up, with a brief retry in case the WS-close handler is still INSERTing.
+    // Fallback: "most recent" — used only for clients that pre-date this version.
+    let summaryRowId: number | null = null;
+    let lookupSource: "session_id" | "most_recent" | "none" = "none";
+    if (sanitizedSessionId) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        summaryRowId = await getSessionSummaryIdBySessionId(userId, sanitizedSessionId);
+        if (summaryRowId != null) {
+          lookupSource = "session_id";
+          break;
+        }
+        // The server's WS-close handler INSERTs early but might still be in flight.
+        // Wait up to ~1.2s total (6 × 200ms) for it.
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    if (summaryRowId == null) {
+      summaryRowId = await getMostRecentSessionId(userId);
+      if (summaryRowId != null) lookupSource = "most_recent";
     }
 
-    logger.info({ userId, sessionId, fluencyScore, breakdown, pauseMs, avgWords, vocabRatio, turnCount }, "Fluency score computed");
+    if (summaryRowId != null) {
+      await saveSessionFluency(summaryRowId, fluencyScore, breakdown);
+    }
+
+    logger.info({ userId, summaryRowId, lookupSource, sanitizedSessionId, fluencyScore, breakdown, pauseMs, avgWords, vocabRatio, turnCount }, "Fluency score computed");
     res.json({
       fluency_score: fluencyScore,
       breakdown: {

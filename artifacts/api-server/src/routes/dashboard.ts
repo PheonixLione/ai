@@ -56,13 +56,37 @@ router.get("/dashboard", async (req, res) => {
     return;
   }
 
+  // Distinguish "tz omitted" from "tz provided" — only the explicit case should
+  // UPDATE users.timezone below. The home screen and Progress tab both send tz
+  // now; an omitted tz would mean a legacy/unknown caller and we'd rather keep
+  // the stored value than reset it to UTC.
+  const tzProvided = typeof req.query["tz"] === "string" && (req.query["tz"] as string).length > 0;
   const tz = sanitizeTimezone(req.query["tz"]);
 
   try {
     const [sessionsResult, topMistakesResult, recentErrorsResult, totalsResult, wordsLearnedResult, streakResult, weekActivityResult, activityHistoryResult, latestFluencyScore, earliestFluencyScore, fluencyHistory, sessionLogsCountResult] = await Promise.all([
-      pool.query<{ id: number; summary: string; created_at: string }>(
-        `SELECT id, summary, created_at FROM session_summaries
-         WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      pool.query<{
+        id: number;
+        summary: string;
+        created_at: string;
+        session_id: string | null;
+        scenario: string | null;
+        summary_json: Record<string, unknown> | null;
+      }>(
+        // LEFT JOIN session_summaries_v2 so the Sessions tab can render the
+        // structured breakdown (topics, breakthroughs, struggled_with, etc.)
+        // when it exists, and fall back to the V1 text summary otherwise.
+        // Match on (user_id, session_id) which is the natural key.
+        // The V1 row is created first with a mechanical fallback then UPDATEd
+        // with AI text; V2 is generated independently and only for
+        // job_interview / casual_chat. Either, both, or neither may exist.
+        `SELECT ss.id, ss.summary, ss.created_at, ss.session_id,
+                v2.scenario, v2.summary_json
+         FROM session_summaries ss
+         LEFT JOIN session_summaries_v2 v2
+           ON v2.user_id = ss.user_id AND v2.session_id = ss.session_id
+         WHERE ss.user_id = $1
+         ORDER BY ss.created_at DESC LIMIT $2`,
         [userId, SUMMARIES_PAGE_LIMIT]
       ),
       pool.query<{ mistake_type: string; count: string }>(
@@ -84,28 +108,38 @@ router.get("/dashboard", async (req, res) => {
         `SELECT COUNT(DISTINCT word) AS words_learned FROM user_vocabulary WHERE user_id = $1`,
         [userId]
       ),
-      pool.query<{ current_streak: number; longest_streak: number }>(
-        `SELECT current_streak, longest_streak FROM users WHERE id = $1`,
+      pool.query<{ current_streak: number; longest_streak: number; initial_level: number | null }>(
+        `SELECT current_streak, longest_streak, initial_level FROM users WHERE id = $1`,
         [userId]
       ),
       pool.query<{ practiced_date: string }>(
         // Practice days come from session_summaries (only real, completed practice sessions).
         // session_logs would also include onboarding and aborted/short sessions, which the user
         // explicitly does not want counted as "practice".
-        `SELECT DISTINCT DATE(created_at AT TIME ZONE $2) AS practiced_date
+        // The double AT TIME ZONE chain is deliberate: created_at is `timestamp without time zone`
+        // storing UTC values, so `created_at AT TIME ZONE 'UTC'` first attaches the UTC offset to
+        // produce a timestamptz, and `... AT TIME ZONE $2` then converts to the user's wall-clock
+        // time in their zone. Skipping the inner UTC step (the previous shape) treats the stored
+        // value as if it were already in $2 and shifts every date by the user's offset.
+        // ::text cast is load-bearing — without it node-postgres returns DATE as a JS Date
+        // instance, and the Set/Map lookups below (which key by ISO string) silently miss.
+        `SELECT DISTINCT (DATE((created_at AT TIME ZONE 'UTC') AT TIME ZONE $2))::text AS practiced_date
          FROM session_summaries
          WHERE user_id = $1
-           AND (created_at AT TIME ZONE $2) >= date_trunc('week', NOW() AT TIME ZONE $2)
-           AND (created_at AT TIME ZONE $2) < date_trunc('week', NOW() AT TIME ZONE $2) + INTERVAL '7 days'`,
+           AND ((created_at AT TIME ZONE 'UTC') AT TIME ZONE $2) >= date_trunc('week', NOW() AT TIME ZONE $2)
+           AND ((created_at AT TIME ZONE 'UTC') AT TIME ZONE $2) < date_trunc('week', NOW() AT TIME ZONE $2) + INTERVAL '7 days'`,
         [userId, tz]
       ),
       pool.query<{ day: string; count: string }>(
-        `SELECT DATE(created_at) AS day, COUNT(*) AS count
+        // Heatmap previously bucketed by `DATE(created_at)` (server session tz, effectively UTC),
+        // which silently disagreed with the weekActivity dots above. Bucket in the user's tz so
+        // every cell on this dashboard answers "did I practice on this local day?" the same way.
+        `SELECT (DATE((created_at AT TIME ZONE 'UTC') AT TIME ZONE $2))::text AS day, COUNT(*) AS count
          FROM session_summaries
          WHERE user_id = $1
-           AND created_at >= CURRENT_DATE - INTERVAL '83 days'
-         GROUP BY DATE(created_at)`,
-        [userId]
+           AND created_at >= NOW() - INTERVAL '90 days'
+         GROUP BY DATE((created_at AT TIME ZONE 'UTC') AT TIME ZONE $2)`,
+        [userId, tz]
       ),
       getLatestFluencyScore(userId),
       getEarliestFluencyScore(userId),
@@ -117,10 +151,9 @@ router.get("/dashboard", async (req, res) => {
         `SELECT COUNT(*) AS total_sessions FROM session_summaries WHERE user_id = $1`,
         [userId]
       ),
-      pool.query(
-        `UPDATE users SET timezone = $2 WHERE id = $1`,
-        [userId, tz]
-      ),
+      tzProvided
+        ? pool.query(`UPDATE users SET timezone = $2 WHERE id = $1`, [userId, tz])
+        : Promise.resolve(),
     ]);
 
     const sessions = sessionsResult.rows;
@@ -136,19 +169,23 @@ router.get("/dashboard", async (req, res) => {
     const wordsLearned = parseInt(wordsLearnedResult.rows[0]?.words_learned ?? "0", 10);
     const currentStreak = streakResult.rows[0]?.current_streak ?? 0;
     const longestStreak = streakResult.rows[0]?.longest_streak ?? 0;
+    const initialLevel = streakResult.rows[0]?.initial_level ?? null;
+
+    const todayLocalStr = getLocalDateStringForTimezone(tz);
 
     const activityByDay = new Map(activityHistoryResult.rows.map((r) => [r.day, parseInt(r.count, 10)]));
-    const today = new Date();
-    today.setUTCHours(0, 0, 0, 0);
+    // Anchor the 84-day window at the user's local today (matches the SQL bucket above,
+    // which is also keyed in the user's tz). Stepping by UTC days is fine because we're
+    // working with YMD strings, not absolute instants.
+    const todayUTC = new Date(todayLocalStr + "T00:00:00Z");
     const activityHistory: { date: string; count: number }[] = Array.from({ length: 84 }, (_, i) => {
-      const d = new Date(today);
+      const d = new Date(todayUTC);
       d.setUTCDate(d.getUTCDate() - (83 - i));
       const dateStr = d.toISOString().split("T")[0];
       return { date: dateStr, count: activityByDay.get(dateStr) ?? 0 };
     });
 
     const practicedDates = new Set(weekActivityResult.rows.map((r) => r.practiced_date));
-    const todayLocalStr = getLocalDateStringForTimezone(tz);
     const weekMondayStr = getIsoWeekMonday(todayLocalStr);
     const weekActivity: boolean[] = Array.from({ length: 7 }, (_, i) => {
       const d = new Date(weekMondayStr + "T00:00:00Z");
@@ -179,6 +216,7 @@ router.get("/dashboard", async (req, res) => {
       } : null,
       earliestFluencyScore,
       fluencyHistory,
+      initialLevel,
     });
   } catch (err) {
     logger.error({ err }, "Dashboard query failed");
@@ -226,8 +264,17 @@ router.get("/memories", async (req, res) => {
   const userId = extractUserId(req.headers.authorization);
   if (!userId) { res.status(401).json({ error: "Unauthorized" }); return; }
   try {
-    const memories = await getUserMemories(userId);
-    res.json({ memories });
+    // Surface updated_at to the client. Aria's list_user_memories tool still
+    // calls getUserMemories() (key/value only) — that contract is preserved.
+    // This dashboard-only route returns the timestamp so the Memory tab can
+    // show "Saved <date>" next to each fact for transparency about what
+    // Aria remembers and when she last heard it.
+    const result = await pool.query<{ key: string; value: string; updated_at: string }>(
+      `SELECT key, value, updated_at FROM user_memories
+       WHERE user_id = $1 ORDER BY updated_at DESC`,
+      [userId]
+    );
+    res.json({ memories: result.rows });
   } catch (err) {
     logger.error({ err }, "Failed to fetch memories");
     res.status(500).json({ error: "Failed to fetch memories" });

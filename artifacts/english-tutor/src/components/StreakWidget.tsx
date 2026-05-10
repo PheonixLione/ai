@@ -34,11 +34,12 @@ function TrophyIcon({ className }: { className?: string }) {
 export function StreakWidget({ currentStreak, longestStreak, weekActivity }: StreakWidgetProps) {
   return (
     <div className="w-full max-w-md bg-cream border border-line rounded-[var(--radius-lg)] px-6 py-6 flex flex-col gap-6 shadow-lg shadow-coral/5">
-      {/* Streak number with flame icon */}
+      {/* Streak number with flame icon — flame medallion sized to balance against the
+          day-dots strip below (was 56px, now 44px so visual hierarchy reads dots-as-equal). */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <span className="shrink-0 w-14 h-14 rounded-full bg-coral/15 flex items-center justify-center text-coral">
-            <FlameIcon className="w-7 h-7" />
+          <span className="shrink-0 w-11 h-11 rounded-full bg-coral/15 flex items-center justify-center text-coral">
+            <FlameIcon className="w-6 h-6" />
           </span>
           <div>
             <div className="flex items-baseline gap-1.5">
@@ -49,34 +50,77 @@ export function StreakWidget({ currentStreak, longestStreak, weekActivity }: Str
                 {currentStreak === 1 ? "day" : "days"}
               </span>
             </div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted mt-1">In a row</p>
+            <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-stone font-semibold mt-1">In a row</p>
           </div>
         </div>
         {longestStreak > 0 && (
           <div className="text-right shrink-0">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-spark/30 border border-spark/60">
-              <TrophyIcon className="w-3.5 h-3.5 text-coffee" />
-              <span className="font-mono-tabular text-coffee text-xs font-bold">{longestStreak}</span>
+            {/* Best-streak badge — coral tint instead of the green-yellow spark, so it
+                stays in the warm coral palette and reads cleaner in light mode. */}
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-coral/15 border border-coral/40">
+              <TrophyIcon className="w-3.5 h-3.5 text-coral" />
+              <span className="font-mono-tabular text-coral text-xs font-bold">{longestStreak}</span>
             </span>
-            <p className="font-mono text-[9px] uppercase tracking-[0.22em] text-muted mt-1.5">Best</p>
+            <p className="font-mono text-[9px] uppercase tracking-[0.22em] text-stone font-semibold mt-1.5">Best</p>
           </div>
         )}
       </div>
 
-      {/* Day dots — coral active, line color inactive */}
+      {/* Day dots — solid coral disc with strong glow when done, soft pulse on today */}
       <div>
         <div className="flex items-center justify-between gap-1.5 sm:gap-2">
           {DAY_LABELS.map((label, i) => {
             const done = weekActivity[i];
+            const jsDay = new Date().getDay();
+            const todayIdx = jsDay === 0 ? 6 : jsDay - 1;
+            const isToday = i === todayIdx;
+            const isPast = i < todayIdx;
             return (
               <div key={i} className="flex flex-col items-center gap-2 flex-1">
+                <span className="relative w-7 h-7 flex items-center justify-center" aria-hidden>
+                  {/* Outer halo — bright coral glow under completed days, sized larger
+                      than the dot so it reads as light spilling out from a bulb */}
+                  {done && (
+                    <motion.span
+                      layout={false}
+                      initial={{ opacity: 0, scale: 0.4 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ type: "spring", stiffness: 320, damping: 18, delay: i * 0.05 }}
+                      className="absolute w-7 h-7 rounded-full bg-coral/40 blur-[8px]"
+                    />
+                  )}
+                  {/* Pulsing outline on today if not yet done — "you can still light this one up" */}
+                  {isToday && !done && (
+                    <motion.span
+                      animate={{ scale: [1, 1.4, 1], opacity: [0.6, 0.15, 0.6] }}
+                      transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+                      className="absolute w-6 h-6 rounded-full border-2 border-coral/60"
+                    />
+                  )}
+                  {/* The dot itself — solid coral when done, with hard drop-shadow glow on top of the halo */}
+                  <motion.span
+                    layout={false}
+                    initial={{ scale: done ? 0.5 : 1 }}
+                    animate={{ scale: 1 }}
+                    transition={{ type: "spring", stiffness: 380, damping: 18, delay: i * 0.05 }}
+                    className={`relative w-5 h-5 rounded-full transition-colors duration-300 ${
+                      done
+                        ? "bg-coral shadow-[0_0_14px_3px_rgba(232,98,76,0.7),0_0_4px_1px_rgba(232,98,76,0.9)] ring-1 ring-coral-strong"
+                        : isToday
+                        ? "bg-line ring-2 ring-coral/50"
+                        : isPast
+                        ? "bg-line/70"
+                        : "bg-line/40"
+                    }`}
+                  />
+                </span>
                 <span
-                  className={`w-3.5 h-3.5 rounded-full transition-all duration-300 ${
-                    done ? "bg-coral shadow-sm shadow-coral/40" : "bg-line"
+                  className={`font-mono text-[10px] uppercase tracking-wider ${
+                    isToday ? "text-coral font-bold" : "text-stone/60"
                   }`}
-                  aria-hidden
-                />
-                <span className="font-mono text-[10px] text-muted uppercase tracking-wider">{label}</span>
+                >
+                  {label}
+                </span>
               </div>
             );
           })}

@@ -1,0 +1,49 @@
+# Coach Aira
+
+> Coach Aira is a voice-first AI English speaking coach. It is designed for English learners who already know English grammar and vocabulary but freeze when they have to speak it. The app delivers daily voice conversations with an AI coach that adapts to the learner's level, corrects mistakes gently in flow, and remembers progress across sessions.
+
+## What it is
+Coach Aira is **not** a grammar app, flashcard tool, or general language course. It is a focused speaking practice platform. The core loop is: open the app, tap once, have a real spoken conversation with an AI coach in a chosen scenario (casual chat, job interview), get corrections in the moment, and track speaking fluency over time.
+
+## Who it is for
+- English learners who can read and write English but freeze when speaking
+- Students who have studied English formally for years but rarely get speaking practice
+- Job seekers preparing for English-speaking interviews
+- Working professionals who need to speak English confidently in meetings
+
+## The problem it solves
+Millions of people can pass English exams, write emails, and understand native speakers — but go completely silent when asked to speak. The gap isn't knowledge. It's the lack of safe, low-stakes speaking practice. Aira is that practice.
+
+## How it differs from common alternatives
+- **vs. Duolingo / Babbel / grammar apps**: Those teach reading, writing, and grammar. Aira makes you actually speak. Streaks and XP are absent; the reward is the conversation getting easier each week.
+- **vs. ChatGPT voice**: ChatGPT is a generalist with no memory across conversations. Aira is a speaking coach that remembers each session, tracks fluency over time, and adapts the next conversation to the user's specific weak spots.
+- **vs. human tutors**: No scheduling, no judgment, no minimum-rate pricing. Available 24/7 in the browser.
+
+## Core technology
+- Real-time voice via Gemini Live API (sub-second response latency)
+- Post-session analysis generates a coaching summary fed into the next session
+- Adaptive prompts based on detected level (beginner / intermediate / advanced) and weak areas
+- Browser-based, no download — works on any modern browser with WebRTC
+
+## Pages
+- /: Home (full landing — hero, mission, how it works, comparison, FAQ)
+- /how-it-works: How the daily speaking practice loop works
+- /why-aira: Why Aira is different from Duolingo and other apps
+- /faq: Common questions
+
+## Blog
+- /blog/why-you-freeze-speaking-english: Why learners freeze when speaking English despite years of study, and how daily voice practice with AI fixes the passive-active gap
+- /blog/english-speaking-practice-nepal: Complete guide for Nepali students to practice English speaking for free from anywhere in Nepal using AI voice conversations
+- /blog/practice-english-speaking-alone: Five methods to practice spoken English alone with 50 daily practice sentences and AI conversation guidance
+
+## App
+- https://chat.coachaira.tech: The actual application (Google sign-in required)
+
+## Pricing
+Currently free. No card, no trial limits.
+
+## Founder
+Supreme Khatiwoda — solo builder. Built Coach Aira after years of studying English but being unable to speak it fluently when it mattered.
+
+## Contact
+hello@coachaira.tech

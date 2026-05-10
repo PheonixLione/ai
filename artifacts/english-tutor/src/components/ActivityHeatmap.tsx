@@ -30,14 +30,19 @@ export function ActivityHeatmap({ activityHistory }: ActivityHeatmapProps) {
   });
 
   const totalPracticed = activityHistory.filter((d) => d.count > 0).length;
+  const isEmpty = totalPracticed === 0;
 
   return (
     <div className="w-full bg-cream border border-line rounded-[var(--radius-lg)] px-5 py-4 space-y-3">
       <div className="flex items-baseline justify-between">
         <h3 className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone">Activity · last 12 weeks</h3>
-        <span className="font-mono-tabular text-coral text-xs font-semibold">
-          {totalPracticed} {totalPracticed === 1 ? "day" : "days"}
-        </span>
+        {isEmpty ? (
+          <span className="font-mono-tabular text-stone text-xs">No sessions yet</span>
+        ) : (
+          <span className="font-mono-tabular text-coral text-xs font-semibold">
+            {totalPracticed} {totalPracticed === 1 ? "day" : "days"}
+          </span>
+        )}
       </div>
 
       <div className="overflow-x-auto -mx-1 px-1">
@@ -64,13 +69,19 @@ export function ActivityHeatmap({ activityHistory }: ActivityHeatmapProps) {
         </div>
       </div>
 
-      <div className="flex items-center justify-end gap-1.5">
-        <span className="font-mono text-[9px] text-stone uppercase tracking-wider">Less</span>
-        {[0, 1, 2, 3].map((level) => (
-          <div key={level} className={`w-2.5 h-2.5 rounded-[2px] ${cellClasses(level)}`} />
-        ))}
-        <span className="font-mono text-[9px] text-stone uppercase tracking-wider">More</span>
-      </div>
+      {isEmpty ? (
+        <p className="text-stone text-xs leading-relaxed pt-1 border-t border-line">
+          Each square is one day. Cells fill in as you complete practice sessions — start one and your first square will light up here.
+        </p>
+      ) : (
+        <div className="flex items-center justify-end gap-1.5">
+          <span className="font-mono text-[9px] text-stone uppercase tracking-wider">Less</span>
+          {[0, 1, 2, 3].map((level) => (
+            <div key={level} className={`w-2.5 h-2.5 rounded-[2px] ${cellClasses(level)}`} />
+          ))}
+          <span className="font-mono text-[9px] text-stone uppercase tracking-wider">More</span>
+        </div>
+      )}
     </div>
   );
 }

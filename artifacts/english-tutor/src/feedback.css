@@ -1,0 +1,136 @@
+/* Feedback FAB — persistent floating button */
+.feedback-fab {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 35;
+  background: var(--color-coffee);
+  color: var(--color-cream);
+  padding: 12px 20px;
+  border-radius: 999px;
+  border: 1px solid var(--color-coffee);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 8px 24px -8px rgba(15, 13, 11, 0.4);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.feedback-fab:hover {
+  transform: translateY(-2px);
+  background: var(--color-coral);
+  border-color: var(--color-coral);
+}
+@media (max-width: 767px) {
+  .feedback-fab {
+    bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+    padding: 10px 16px;
+    font-size: 13px;
+  }
+}
+
+/* Feedback modal overlay + dialog */
+.feedback-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 13, 11, 0.6);
+  backdrop-filter: blur(4px);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.feedback-modal {
+  background: var(--color-cream);
+  color: var(--color-coffee);
+  border-radius: 24px;
+  padding: 36px 32px;
+  max-width: 480px;
+  width: 100%;
+  font-family: var(--font-sans);
+  box-shadow: 0 40px 80px -20px rgba(15, 13, 11, 0.4);
+}
+.feedback-modal h3 {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0 0 8px;
+}
+.feedback-modal .sub {
+  font-family: var(--font-serif, 'Instrument Serif', serif);
+  font-size: 16px;
+  color: var(--color-stone);
+  margin: 0 0 24px;
+}
+.feedback-modal label {
+  display: block;
+  font-family: var(--font-mono, 'Geist Mono', monospace);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+  margin-bottom: 6px;
+  margin-top: 14px;
+}
+.feedback-modal input,
+.feedback-modal textarea {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--color-line);
+  background: var(--color-bone);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  color: var(--color-coffee);
+  outline: none;
+  resize: vertical;
+}
+.feedback-modal input:focus,
+.feedback-modal textarea:focus {
+  border-color: var(--color-coral);
+}
+.feedback-modal textarea {
+  min-height: 110px;
+}
+.feedback-modal .actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 22px;
+}
+.feedback-modal button {
+  padding: 12px 22px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.feedback-modal .btn-cancel {
+  background: transparent;
+  color: var(--color-stone);
+  border-color: var(--color-line);
+}
+.feedback-modal .btn-submit {
+  background: var(--color-coffee);
+  color: var(--color-cream);
+  border-color: var(--color-coffee);
+}
+.feedback-modal .btn-submit:hover {
+  background: var(--color-coral);
+  border-color: var(--color-coral);
+}
+.feedback-modal .btn-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.feedback-modal .success {
+  color: var(--color-coral);
+  font-weight: 500;
+  margin-top: 16px;
+  font-size: 14px;
+}

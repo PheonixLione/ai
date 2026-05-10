@@ -1,20 +1,26 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { StreakWidget } from "./components/StreakWidget";
-import { ActivityHeatmap } from "./components/ActivityHeatmap";
-import { Card } from "./components/ui/Card";
-import { Button } from "./components/ui/Button";
-import { ThemeToggle } from "./components/ui/ThemeToggle";
-import { BottomNav } from "./components/ui/BottomNav";
+import { StreakWidget } from "../components/StreakWidget";
+import { ActivityHeatmap } from "../components/ActivityHeatmap";
+import { Card } from "../components/ui/Card";
+import { ThemeToggle } from "../components/ui/ThemeToggle";
+import { BottomNav } from "../components/ui/BottomNav";
+import { getApiBase } from "../lib/api";
+import { formatDate } from "../lib/format";
+import { MemoryScreen } from "./MemoryScreen";
 
-const API_ORIGIN = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "")
-  ?? `${window.location.protocol}//${window.location.host}`;
-
-function getApiBase(): string {
-  return API_ORIGIN;
-}
-
-type SessionRow = { id: number; summary: string; created_at: string };
+type SessionRow = {
+  id: number;
+  summary: string;
+  created_at: string;
+  session_id?: string | null;
+  scenario?: string | null;
+  // The structured V2 summary (topics_discussed, breakthroughs,
+  // struggled_with, vocabulary, confidence, next_session, summary text).
+  // Present for casual_chat / job_interview sessions; null for older
+  // sessions or scenarios that don't generate a V2 row.
+  summary_json?: Record<string, unknown> | null;
+};
 type MistakeType = { mistakeType: string; count: number };
 type RecentError = { original_text: string; corrected_text: string; mistake_type: string; created_at: string };
 type FluencyPoint = { date: string; score: number };
@@ -40,14 +46,10 @@ type DashboardData = {
   fluencyHistory: FluencyPoint[];
   activityHistory: ActivityDay[];
   fluencyBreakdown: FluencyBreakdown | null;
+  initialLevel: number | null;
 };
 
 type TabKey = "overview" | "sessions" | "mistakes" | "memory";
-
-function formatDate(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cards & widgets
@@ -64,19 +66,78 @@ function StatCard({ label, value }: { label: string; value: string | number }) {
   );
 }
 
-function FluencyCard({ score, earliestScore }: { score: number; earliestScore: number | null }) {
-  const pct = ((score - 1) / 9) * 100;
-  const label = score <= 3 ? "Beginner" : score <= 6 ? "Intermediate" : "Advanced";
-  const improvement = earliestScore != null && earliestScore !== score
-    ? parseFloat((score - earliestScore).toFixed(1))
-    : null;
+// Fluency-from-VAD-signals stabilises after a few sessions. Below this threshold
+// the assessment level (Aria's qualitative judgment after 3 questions) is a more
+// honest representation of where the user actually is than one noisy fluency score.
+const FLUENCY_STABILISES_AT = 3;
+
+function FluencyCard({
+  score,
+  earliestScore,
+  initialLevel,
+  totalSessions,
+}: {
+  score: number | null;
+  earliestScore: number | null;
+  initialLevel: number | null;
+  totalSessions: number;
+}) {
+  // Decide what number to display (the priority that fixes the "I scored 5 in
+  // assessment but it shows 1" complaint):
+  //   1. 3+ successful sessions AND a fluency score → use fluency score (it's stable now).
+  //   2. Otherwise have an assessment level → show that, labelled clearly.
+  //   3. Otherwise have only a fluency score → show it as a preliminary estimate.
+  //   4. Nothing → empty placeholder.
+  const useFluency = score != null && totalSessions >= FLUENCY_STABILISES_AT;
+  const useInitial = !useFluency && initialLevel != null;
+  const useEarlyFluency = !useFluency && !useInitial && score != null;
+
+  if (!useFluency && !useInitial && !useEarlyFluency) {
+    return (
+      <Card className="p-5 space-y-3">
+        <div className="flex items-baseline justify-between">
+          <h2 className="font-display text-coffee text-base">Your current level</h2>
+          <span className="font-mono text-stone text-xs">— / 10</span>
+        </div>
+        <div className="h-2 rounded-full bg-line overflow-hidden" />
+        <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-stone">
+          <span>Beginner</span>
+          <span className="text-stone">Not measured yet</span>
+          <span>Advanced</span>
+        </div>
+        <p className="text-stone text-xs leading-relaxed pt-1">
+          Complete the assessment, or your first practice session, to see your fluency level here.
+        </p>
+      </Card>
+    );
+  }
+
+  const displayScore = (useFluency ? score : useInitial ? initialLevel : score) as number;
+  const pct = ((displayScore - 1) / 9) * 100;
+  const label = displayScore <= 3 ? "Beginner" : displayScore <= 6 ? "Intermediate" : "Advanced";
+
+  const caption = useFluency
+    ? `Based on your last ${totalSessions} sessions — pace, sentence length, and vocabulary range.`
+    : useInitial
+    ? `From your fluency assessment. Aira will refine this number after ${FLUENCY_STABILISES_AT} practice sessions.`
+    : `Preliminary estimate from your first session. We'll have a clearer picture after a few more.`;
+
+  // Trend: only show once we're using the fluency-from-sessions number.
+  const improvement =
+    useFluency && earliestScore != null && earliestScore !== score
+      ? parseFloat((score! - earliestScore).toFixed(1))
+      : null;
+
+  // When showing the fluency number, surface the original assessment as a small reference
+  // so users can connect "I started at 5, now I'm at X."
+  const showInitialAsReference = useFluency && initialLevel != null && initialLevel !== displayScore;
 
   return (
     <Card className="p-5 space-y-3">
       <div className="flex items-baseline justify-between">
         <h2 className="font-display text-coffee text-base">Your current level</h2>
         <div className="flex items-baseline gap-1">
-          <span className="font-mono-tabular font-bold text-coffee text-2xl">{score}</span>
+          <span className="font-mono-tabular font-bold text-coffee text-2xl">{displayScore}</span>
           <span className="font-mono text-stone text-xs">/10</span>
         </div>
       </div>
@@ -93,10 +154,24 @@ function FluencyCard({ score, earliestScore }: { score: number; earliestScore: n
         <span className="text-coffee font-semibold">{label}</span>
         <span>Advanced</span>
       </div>
+      <p className="text-stone text-xs leading-relaxed pt-1">{caption}</p>
+      {showInitialAsReference && (
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-line text-xs font-mono">
+          <span className="text-stone">Started at</span>
+          <span className="text-coffee font-semibold">{initialLevel} / 10</span>
+        </div>
+      )}
       {improvement != null && (
-        <div className={`flex items-center gap-2 pt-2 border-t border-line text-xs font-mono ${improvement >= 0 ? "text-coral" : "text-error"}`}>
+        <div
+          className={`flex items-center gap-2 pt-1 text-xs font-mono ${
+            improvement >= 0 ? "text-coral" : "text-error"
+          }`}
+        >
           <span className="text-base">{improvement >= 0 ? "↑" : "↓"}</span>
-          <span className="font-semibold">{improvement >= 0 ? "+" : ""}{improvement} since first session</span>
+          <span className="font-semibold">
+            {improvement >= 0 ? "+" : ""}
+            {improvement} since first session
+          </span>
         </div>
       )}
     </Card>
@@ -265,299 +340,171 @@ function MistakeBar({ label, count, max }: { label: string; count: number; max: 
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Memory tab — same data flow, restyled
+// Session V2 detail view
 // ─────────────────────────────────────────────────────────────────────────────
+// session_summaries_v2.summary_json shape (best-effort — schema is generated
+// by gemini-2.0-flash so individual fields may be missing or empty arrays):
+//   { session_number, date, scenario, level,
+//     grammar: { weak_areas, improving_areas, mastered_areas, repeat_mistakes },
+//     vocabulary: { learned_this_session, needs_repetition_soon, becoming_natural, fully_mastered },
+//     fillers?: { learned_this_session, becoming_natural, fully_mastered },
+//     confidence: { score, pause_frequency, sentence_length, observations },
+//     session_data: { topics_discussed, questions_asked?, breakthroughs, struggled_with, funny_or_memorable_moments? },
+//     next_session: { difficulty, focus_areas, vocab_to_reintroduce, vocab_to_introduce_new, fillers_to_reintroduce?, topics_to_explore?, specific_instructions },
+//     summary }
+//
+// Helpers below render the parts that are most useful to the user. We're
+// intentionally permissive — every field is read defensively so a partial
+// or schema-drifted JSON still renders something instead of crashing.
 
-type MemoryEntry = { key: string; value: string };
-type SummaryEntry = { id: number; summary: string; created_at: string };
-type VocabEntry = {
-  word: string;
-  definition: string | null;
-  example_sentence: string | null;
-  category: string | null;
-  difficulty: string | null;
-  taught_at: string;
-};
+function asString(v: unknown): string | null {
+  if (typeof v === "string" && v.trim()) return v.trim();
+  if (typeof v === "number") return String(v);
+  return null;
+}
 
-function MemoryTab({ token }: { token: string }) {
-  const apiBase = getApiBase();
-  const [memories, setMemories] = useState<MemoryEntry[]>([]);
-  const [summaries, setSummaries] = useState<SummaryEntry[]>([]);
-  const [vocabulary, setVocabulary] = useState<VocabEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [fetchError, setFetchError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [editValue, setEditValue] = useState("");
-  const [expandedSummaryId, setExpandedSummaryId] = useState<number | null>(null);
-  const [expandedWord, setExpandedWord] = useState<string | null>(null);
-  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
-  const [confirmDeleteSummaryId, setConfirmDeleteSummaryId] = useState<number | null>(null);
+function asStringArray(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v.map((x) => asString(x)).filter((x): x is string => x !== null);
+}
 
-  const authHeaders = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+function getSection(json: Record<string, unknown>, key: string): Record<string, unknown> | null {
+  const sec = json[key];
+  if (sec && typeof sec === "object" && !Array.isArray(sec)) return sec as Record<string, unknown>;
+  return null;
+}
 
-  const refresh = useCallback(() => {
-    setLoading(true);
-    setFetchError(null);
-    Promise.all([
-      fetch(`${apiBase}/api/memories`, { headers: authHeaders }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ memories: MemoryEntry[] }>; }),
-      fetch(`${apiBase}/api/memories/summaries`, { headers: authHeaders }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ summaries: SummaryEntry[] }>; }),
-      fetch(`${apiBase}/api/vocabulary`, { headers: authHeaders }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ vocabulary: VocabEntry[] }>; }),
-    ]).then(([m, s, v]) => {
-      setMemories(m.memories ?? []);
-      setSummaries(s.summaries ?? []);
-      setVocabulary(v.vocabulary ?? []);
-      setLoading(false);
-    }).catch((err: unknown) => {
-      setFetchError(err instanceof Error ? err.message : "Failed to load memory");
-      setLoading(false);
-    });
-  }, [apiBase, token]);
+function ChipRow({ label, items, tone = "default" }: { label: string; items: string[]; tone?: "default" | "warn" | "good" }) {
+  if (items.length === 0) return null;
+  const chipClass =
+    tone === "warn"
+      ? "bg-error/10 border-error/30 text-coffee"
+      : tone === "good"
+      ? "bg-coral/15 border-coral/40 text-coffee"
+      : "bg-spark/20 border-spark/50 text-coffee";
+  return (
+    <div className="space-y-1.5">
+      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone">{label}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {items.map((item, i) => (
+          <span key={i} className={`px-2 py-0.5 rounded-full text-[12px] font-sans border ${chipClass}`}>
+            {item}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
 
-  useEffect(() => { refresh(); }, [refresh]);
+function SessionV2Detail({ json }: { json: Record<string, unknown> }) {
+  const summaryText = asString(json["summary"]);
+  const level = asString(json["level"]);
+  const sessionNumber = asString(json["session_number"]);
 
-  async function handleSaveEdit(key: string) {
-    setActionError(null);
-    const res = await fetch(`${apiBase}/api/memories/${encodeURIComponent(key)}`, {
-      method: "PUT",
-      headers: authHeaders,
-      body: JSON.stringify({ value: editValue }),
-    });
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({})) as Record<string, unknown>;
-      setActionError((body.error as string) ?? `Failed to save (HTTP ${res.status})`);
-      return;
-    }
-    setEditingKey(null);
-    refresh();
-  }
+  const sessionData = getSection(json, "session_data");
+  const topics = sessionData ? asStringArray(sessionData["topics_discussed"]) : [];
+  const breakthroughs = sessionData ? asStringArray(sessionData["breakthroughs"]) : [];
+  const struggled = sessionData ? asStringArray(sessionData["struggled_with"]) : [];
+  const memorable = sessionData ? asStringArray(sessionData["funny_or_memorable_moments"]) : [];
+  const questions = sessionData ? asStringArray(sessionData["questions_asked"]) : [];
 
-  async function handleDeleteMemory(key: string) {
-    setActionError(null);
-    const res = await fetch(`${apiBase}/api/memories/${encodeURIComponent(key)}`, { method: "DELETE", headers: authHeaders });
-    if (!res.ok) {
-      setActionError(`Failed to delete memory (HTTP ${res.status})`);
-      return;
-    }
-    setConfirmDeleteKey(null);
-    refresh();
-  }
+  const grammar = getSection(json, "grammar");
+  const grammarWeak = grammar ? asStringArray(grammar["weak_areas"]) : [];
+  const grammarImproving = grammar ? asStringArray(grammar["improving_areas"]) : [];
+  const grammarMastered = grammar ? asStringArray(grammar["mastered_areas"]) : [];
+  const grammarRepeat = grammar ? asStringArray(grammar["repeat_mistakes"]) : [];
 
-  async function handleDeleteSummary(id: number) {
-    setActionError(null);
-    const res = await fetch(`${apiBase}/api/memories/summaries/${id}`, { method: "DELETE", headers: authHeaders });
-    if (!res.ok) {
-      setActionError(`Failed to delete summary (HTTP ${res.status})`);
-      return;
-    }
-    setConfirmDeleteSummaryId(null);
-    refresh();
-  }
+  const vocab = getSection(json, "vocabulary");
+  const vocabLearned = vocab ? asStringArray(vocab["learned_this_session"]) : [];
+  const vocabRepeat = vocab ? asStringArray(vocab["needs_repetition_soon"]) : [];
+  const vocabNatural = vocab ? asStringArray(vocab["becoming_natural"]) : [];
+  const vocabMastered = vocab ? asStringArray(vocab["fully_mastered"]) : [];
+
+  const fillers = getSection(json, "fillers");
+  const fillerLearned = fillers ? asStringArray(fillers["learned_this_session"]) : [];
+
+  const confidence = getSection(json, "confidence");
+  const confScore = confidence ? asString(confidence["score"]) : null;
+  const confPace = confidence ? asString(confidence["pause_frequency"]) : null;
+  const confLen = confidence ? asString(confidence["sentence_length"]) : null;
+  const confNotes = confidence ? asString(confidence["observations"]) : null;
+
+  const next = getSection(json, "next_session");
+  const nextFocus = next ? asStringArray(next["focus_areas"]) : [];
+  const nextDifficulty = next ? asString(next["difficulty"]) : null;
+  const nextNotes = next ? asString(next["specific_instructions"]) : null;
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-baseline justify-between">
-        <h2 className="font-mono text-[10px] uppercase tracking-[0.18em] text-stone">Memory</h2>
-        <button
-          onClick={refresh}
-          className="font-mono text-[11px] text-stone hover:text-coffee transition-colors flex items-center gap-1.5 min-h-[36px] px-2"
-        >
-          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          Refresh
-        </button>
-      </div>
-
-      {loading && (
-        <div className="flex items-center justify-center gap-2 py-10 text-stone text-sm">
-          <span className="w-4 h-4 border-2 border-coral border-t-transparent rounded-full animate-spin" />
-          Loading memory…
-        </div>
+    <div className="space-y-4">
+      {summaryText && (
+        <p className="font-voice text-coffee text-base leading-relaxed">{summaryText}</p>
       )}
 
-      {fetchError && (
-        <div className="bg-error/10 border border-error/30 rounded-[var(--radius-md)] px-4 py-3 text-error text-sm">
-          Could not load memory: {fetchError}
-        </div>
-      )}
-
-      {actionError && (
-        <div className="bg-amber/15 border border-amber/40 rounded-[var(--radius-md)] px-4 py-3 text-coffee text-sm flex items-center justify-between gap-2">
-          <span>{actionError}</span>
-          <button onClick={() => setActionError(null)} className="text-stone hover:text-coffee text-xs min-h-[32px] px-2">Dismiss</button>
-        </div>
-      )}
-
-      {!loading && !fetchError && (
-        <Card className="p-5 space-y-3">
-          <div className="flex items-baseline justify-between">
-            <h3 className="font-display text-coffee text-base">Vocabulary you've learned</h3>
-            {vocabulary.length > 0 && (
-              <span className="font-mono text-[11px] text-stone">
-                {vocabulary.length} word{vocabulary.length === 1 ? "" : "s"}
-              </span>
-            )}
-          </div>
-          {vocabulary.length === 0 ? (
-            <p className="text-sm text-stone text-center py-6">
-              No words yet — Aria will introduce one each session as you practice.
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {vocabulary.map((v) => {
-                const isOpen = expandedWord === v.word;
-                return (
-                  <div key={v.word} className="w-full sm:w-auto">
-                    <button
-                      onClick={() => setExpandedWord(isOpen ? null : v.word)}
-                      className={`px-3 py-1.5 rounded-full text-sm font-voice transition-colors min-h-[36px] ${
-                        isOpen
-                          ? "bg-coral text-bone"
-                          : "bg-bone border border-line text-coffee hover:border-coral"
-                      }`}
-                    >
-                      {v.word}
-                    </button>
-                    <AnimatePresence>
-                      {isOpen && (
-                        <motion.div
-                          initial={{ opacity: 0, height: 0 }}
-                          animate={{ opacity: 1, height: "auto" }}
-                          exit={{ opacity: 0, height: 0 }}
-                          transition={{ duration: 0.18 }}
-                          className="mt-2 w-full sm:w-[320px] rounded-[var(--radius-md)] bg-bone border border-line p-3 space-y-2 overflow-hidden"
-                        >
-                          {v.definition && (
-                            <p className="text-sm text-coffee leading-snug">{v.definition}</p>
-                          )}
-                          {v.example_sentence && (
-                            <p className="text-xs text-stone italic leading-snug">
-                              "{v.example_sentence}"
-                            </p>
-                          )}
-                          <p className="font-mono text-[10px] uppercase tracking-wider text-stone pt-1 border-t border-line">
-                            Learned {formatDate(v.taught_at)}
-                          </p>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                );
-              })}
-            </div>
+      {(level || sessionNumber) && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+          {sessionNumber && (
+            <span className="px-2 py-0.5 rounded-full bg-bone border border-line text-stone">
+              Session #{sessionNumber}
+            </span>
           )}
-        </Card>
+          {level && (
+            <span className="px-2 py-0.5 rounded-full bg-coral/10 border border-coral/30 text-coffee uppercase tracking-wider">
+              {level}
+            </span>
+          )}
+        </div>
       )}
 
-      {!loading && !fetchError && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <Card className="p-5 space-y-3">
-            <h3 className="font-display text-coffee text-base">What Aria remembers</h3>
-            {memories.length === 0 ? (
-              <p className="text-sm text-stone text-center py-6">No memories saved yet.</p>
-            ) : (
-              <div className="space-y-2">
-                {memories.map((m) => (
-                  <div key={m.key} className="rounded-[var(--radius-md)] bg-bone border border-line p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] uppercase tracking-wider text-coral">{m.key.replace(/_/g, " ")}</span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          onClick={() => { setEditingKey(m.key); setEditValue(m.value); }}
-                          className="text-xs text-stone hover:text-coffee transition-colors px-2 py-1 rounded-md min-h-[32px]"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          onClick={() => setConfirmDeleteKey(m.key)}
-                          className="text-xs text-stone hover:text-error transition-colors px-2 py-1 rounded-md min-h-[32px]"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                    {editingKey === m.key ? (
-                      <div className="flex gap-2">
-                        <input
-                          className="flex-1 bg-cream border border-line rounded-[var(--radius-sm)] px-3 py-2 text-sm text-coffee focus:outline-none focus:border-coral focus:ring-2 focus:ring-coral/20"
-                          value={editValue}
-                          onChange={(e) => setEditValue(e.target.value)}
-                          onKeyDown={(e) => { if (e.key === "Enter") handleSaveEdit(m.key); if (e.key === "Escape") setEditingKey(null); }}
-                          autoFocus
-                        />
-                        <Button size="sm" onClick={() => handleSaveEdit(m.key)}>Save</Button>
-                        <Button size="sm" variant="ghost" onClick={() => setEditingKey(null)}>Cancel</Button>
-                      </div>
-                    ) : (
-                      <p className="font-voice text-coffee text-base leading-snug">{m.value}</p>
-                    )}
-                    {confirmDeleteKey === m.key && (
-                      <div className="flex items-center gap-2 pt-2 border-t border-line">
-                        <span className="text-xs text-stone flex-1">Remove this memory?</span>
-                        <Button size="sm" variant="danger" onClick={() => handleDeleteMemory(m.key)}>Remove</Button>
-                        <Button size="sm" variant="ghost" onClick={() => setConfirmDeleteKey(null)}>Cancel</Button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
+      <ChipRow label="Topics discussed" items={topics} />
+      <ChipRow label="Questions Aira asked" items={questions} />
+      <ChipRow label="Breakthroughs" items={breakthroughs} tone="good" />
+      <ChipRow label="Struggled with" items={struggled} tone="warn" />
+      <ChipRow label="Memorable moments" items={memorable} />
 
-          <Card className="p-5 space-y-3">
-            <h3 className="font-display text-coffee text-base">Session history</h3>
-            {summaries.length === 0 ? (
-              <p className="text-sm text-stone text-center py-6">No session summaries yet.</p>
-            ) : (
-              <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
-                {summaries.map((s) => (
-                  <div key={s.id} className="rounded-[var(--radius-md)] bg-bone border border-line p-3 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        onClick={() => setExpandedSummaryId(expandedSummaryId === s.id ? null : s.id)}
-                        className="flex items-center gap-2 text-left flex-1 min-w-0 min-h-[32px]"
-                      >
-                        <svg
-                          className={`w-3.5 h-3.5 text-stone shrink-0 transition-transform ${expandedSummaryId === s.id ? "rotate-90" : ""}`}
-                          fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}
-                        >
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-                        </svg>
-                        <span className="font-mono text-[11px] text-stone">{formatDate(s.created_at)}</span>
-                      </button>
-                      <button
-                        onClick={() => setConfirmDeleteSummaryId(s.id)}
-                        className="text-xs text-stone hover:text-error transition-colors px-2 py-1 rounded-md min-h-[32px] shrink-0"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                    <AnimatePresence>
-                      {expandedSummaryId === s.id && (
-                        <motion.p
-                          initial={{ opacity: 0, height: 0 }}
-                          animate={{ opacity: 1, height: "auto" }}
-                          exit={{ opacity: 0, height: 0 }}
-                          transition={{ duration: 0.2 }}
-                          className="font-voice text-coffee text-base leading-relaxed pl-5 overflow-hidden"
-                                                 >
-                          {s.summary}
-                        </motion.p>
-                      )}
-                    </AnimatePresence>
-                    {confirmDeleteSummaryId === s.id && (
-                      <div className="flex items-center gap-2 pt-2 border-t border-line">
-                        <span className="text-xs text-stone flex-1">Delete this summary?</span>
-                        <Button size="sm" variant="danger" onClick={() => handleDeleteSummary(s.id)}>Delete</Button>
-                        <Button size="sm" variant="ghost" onClick={() => setConfirmDeleteSummaryId(null)}>Cancel</Button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
+      {(grammarWeak.length > 0 || grammarImproving.length > 0 || grammarMastered.length > 0 || grammarRepeat.length > 0) && (
+        <div className="space-y-2 pt-1">
+          <p className="font-display text-coffee text-sm">Grammar</p>
+          <ChipRow label="Weak areas" items={grammarWeak} tone="warn" />
+          <ChipRow label="Repeat mistakes" items={grammarRepeat} tone="warn" />
+          <ChipRow label="Improving" items={grammarImproving} />
+          <ChipRow label="Mastered" items={grammarMastered} tone="good" />
+        </div>
+      )}
+
+      {(vocabLearned.length > 0 || vocabRepeat.length > 0 || vocabNatural.length > 0 || vocabMastered.length > 0 || fillerLearned.length > 0) && (
+        <div className="space-y-2 pt-1">
+          <p className="font-display text-coffee text-sm">Vocabulary & fillers</p>
+          <ChipRow label="Learned this session" items={vocabLearned} tone="good" />
+          <ChipRow label="Needs repetition soon" items={vocabRepeat} />
+          <ChipRow label="Becoming natural" items={vocabNatural} />
+          <ChipRow label="Fully mastered" items={vocabMastered} tone="good" />
+          <ChipRow label="Fillers learned" items={fillerLearned} />
+        </div>
+      )}
+
+      {(confScore || confPace || confLen || confNotes) && (
+        <div className="space-y-1.5 pt-1">
+          <p className="font-display text-coffee text-sm">Confidence</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-stone">
+            {confScore && <span><span className="text-stone/70">score</span> <span className="text-coffee font-semibold">{confScore}/10</span></span>}
+            {confPace && <span><span className="text-stone/70">pauses</span> <span className="text-coffee">{confPace}</span></span>}
+            {confLen && <span><span className="text-stone/70">sentence length</span> <span className="text-coffee">{confLen}</span></span>}
+          </div>
+          {confNotes && <p className="text-coffee text-sm leading-relaxed">{confNotes}</p>}
+        </div>
+      )}
+
+      {(nextFocus.length > 0 || nextDifficulty || nextNotes) && (
+        <div className="space-y-1.5 pt-1 border-t border-line">
+          <p className="font-display text-coffee text-sm pt-3">Next session plan</p>
+          {nextDifficulty && (
+            <p className="font-mono text-[11px] text-stone">
+              <span className="text-stone/70">difficulty </span>
+              <span className="text-coffee">{nextDifficulty}</span>
+            </p>
+          )}
+          <ChipRow label="Focus areas" items={nextFocus} />
+          {nextNotes && <p className="text-coffee text-sm leading-relaxed">{nextNotes}</p>}
         </div>
       )}
     </div>
@@ -568,15 +515,62 @@ function MemoryTab({ token }: { token: string }) {
 // Main Dashboard
 // ─────────────────────────────────────────────────────────────────────────────
 
-export default function Dashboard({ token, onBack }: { token: string; onBack: () => void }) {
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+// Tab-scoped cache for the /api/dashboard payload. Survives in-app
+// navigation between Home and Progress (so re-entering the dashboard
+// renders instantly instead of flashing the loading spinner — a major
+// contributor to the "page keeps refreshing" feeling on mobile, where
+// users tap between tabs constantly). Cleared when the tab closes, and
+// invalidated whenever the auth token changes (different user → must
+// not see the previous user's stats). Also bumped via the version
+// suffix below if the response shape changes.
+const DASHBOARD_CACHE_KEY = "aria_dashboard_cache_v1";
+
+type DashboardCacheEntry = { token: string; data: DashboardData };
+
+function loadCachedDashboard(token: string): DashboardData | null {
+  try {
+    const raw = sessionStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DashboardCacheEntry;
+    if (parsed.token !== token) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedDashboard(token: string, data: DashboardData): void {
+  try {
+    sessionStorage.setItem(
+      DASHBOARD_CACHE_KEY,
+      JSON.stringify({ token, data } satisfies DashboardCacheEntry),
+    );
+  } catch {
+    // Quota exceeded / storage disabled — silently skip. The fetch path
+    // still works; the only loss is the next-mount instant render.
+  }
+}
+
+export function DashboardScreen({ token, onBack }: { token: string; onBack: () => void }) {
+  // Prime from cache on first render so the user sees their stats
+  // immediately if they were here earlier this tab session. The fetch
+  // below still runs in the background to revalidate.
+  const cached = typeof window !== "undefined" ? loadCachedDashboard(token) : null;
+  const [data, setData] = useState<DashboardData | null>(cached);
+  // No spinner if cache hit — the screen renders fully on first paint.
+  // Without a cache, behaviour is identical to before: spinner → fetch.
+  const [loading, setLoading] = useState(cached === null);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("overview");
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    // Only show the loading state when there's nothing to show. On a
+    // cached re-mount we revalidate silently in the background so the
+    // user never sees a flash of "Loading your progress…".
+    if (data === null) {
+      setLoading(true);
+    }
     setError(null);
 
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -592,16 +586,26 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
         if (!cancelled) {
           setData(d);
           setLoading(false);
+          saveCachedDashboard(token, d);
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load");
+          // Only surface the error if we have nothing to show. A failed
+          // background revalidation while cached data is on screen is
+          // not worth alarming the user about.
+          if (data === null) {
+            setError(err instanceof Error ? err.message : "Failed to load");
+          }
           setLoading(false);
         }
       });
 
     return () => { cancelled = true; };
+    // `data` is intentionally NOT in deps — we use it only as a "has
+    // cache?" hint at fetch start; including it would re-fire the
+    // fetch every time data updates, defeating the cache.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const maxMistakeCount = data?.topMistakes[0]?.count ?? 1;
@@ -614,7 +618,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
   ];
 
   return (
-    <div className="min-h-[100dvh] bg-bone text-coffee flex flex-col relative overflow-x-hidden">
+    <div className="min-h-[100svh] bg-bone text-coffee flex flex-col relative overflow-x-hidden">
       <div className="relative z-10 flex flex-col flex-1 max-w-3xl mx-auto w-full px-5 md:px-8 py-6 pb-24 md:pb-10 gap-7">
         <header className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -703,9 +707,12 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                     <ActivityHeatmap activityHistory={data.activityHistory} />
                   )}
 
-                  {data.latestFluencyScore != null && (
-                    <FluencyCard score={data.latestFluencyScore} earliestScore={data.earliestFluencyScore ?? null} />
-                  )}
+                  <FluencyCard
+                    score={data.latestFluencyScore ?? null}
+                    earliestScore={data.earliestFluencyScore ?? null}
+                    initialLevel={data.initialLevel ?? null}
+                    totalSessions={data.totalSessions}
+                  />
 
                   {data.fluencyBreakdown != null && (
                     <SkillBreakdownCard breakdown={data.fluencyBreakdown} />
@@ -783,15 +790,30 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                     <Card className="p-8 text-center text-stone text-sm">No sessions recorded yet.</Card>
                   ) : (
                     data.sessions.map((s) => (
-                      <Card key={s.id} className="p-5 space-y-2.5">
+                      <Card key={s.id} className="p-5 space-y-3">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono text-[10px] uppercase tracking-wider text-coral">Session</span>
                             <span className="font-mono-tabular text-coffee text-sm font-semibold">#{s.id}</span>
+                            {s.scenario && (
+                              <span className="font-mono text-[10px] uppercase tracking-wider text-stone">
+                                · {s.scenario.replace(/_/g, " ")}
+                              </span>
+                            )}
                           </div>
                           <span className="font-mono text-[11px] text-stone">{formatDate(s.created_at)}</span>
                         </div>
-                        <p className="font-voice text-coffee text-base leading-relaxed">{s.summary}</p>
+                        {/* Prefer the structured V2 breakdown when present —
+                            topics, breakthroughs, vocab, confidence, next-
+                            session plan. Fall back to the V1 coaching note
+                            (gemini-2.0-flash text or the mechanical filler
+                            text if the AI generation failed) for older
+                            sessions or scenarios that don't generate V2. */}
+                        {s.summary_json ? (
+                          <SessionV2Detail json={s.summary_json} />
+                        ) : (
+                          <p className="font-voice text-coffee text-base leading-relaxed">{s.summary}</p>
+                        )}
                       </Card>
                     ))
                   )}
@@ -856,7 +878,7 @@ export default function Dashboard({ token, onBack }: { token: string; onBack: ()
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.18 }}
                 >
-                  <MemoryTab token={token} />
+                  <MemoryScreen token={token} />
                 </motion.div>
               )}
             </AnimatePresence>

@@ -1,0 +1,39 @@
+﻿steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'artifacts/english-tutor/Dockerfile'
+      - '--build-arg'
+      - 'VITE_API_URL=https://aria-api-1070326192395.us-central1.run.app'
+      - '--build-arg'
+      - 'VITE_GOOGLE_CLIENT_ID=1070326192395-qtuajrvvp84ajmc3ilaun2ffpftmnd7p.apps.googleusercontent.com'
+      - '--build-arg'
+      - 'VITE_BUILD_ID=$BUILD_ID'
+      - '-t'
+      - 'us-central1-docker.pkg.dev/ai-english-tutor-494506/aria-repo/frontend:$BUILD_ID'
+      - '.'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - 'us-central1-docker.pkg.dev/ai-english-tutor-494506/aria-repo/frontend:$BUILD_ID'
+
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        DIGEST=$(gcloud artifacts docker images describe \
+          us-central1-docker.pkg.dev/ai-english-tutor-494506/aria-repo/frontend:$BUILD_ID \
+          --format='value(image_summary.digest)')
+        gcloud run deploy aria-frontend \
+          --image=us-central1-docker.pkg.dev/ai-english-tutor-494506/aria-repo/frontend@$$DIGEST \
+          --region=us-central1 \
+          --platform=managed
+
+images:
+  - 'us-central1-docker.pkg.dev/ai-english-tutor-494506/aria-repo/frontend:$BUILD_ID'
+
+options:
+  logging: CLOUD_LOGGING_ONLY

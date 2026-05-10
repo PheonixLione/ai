@@ -36,6 +36,9 @@ app.use(
 app.use(
   cors({
     origin: [
+      "https://coachaira.tech",
+      "https://www.coachaira.tech",
+      "https://chat.coachaira.tech",
       "https://aria-frontend-1070326192395.us-central1.run.app",
       "http://localhost:5173",
       "http://localhost:3000",

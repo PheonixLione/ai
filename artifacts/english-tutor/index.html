@@ -1,15 +1,204 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-T1FYLQYL12"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+      gtag('config', 'G-T1FYLQYL12', { cookie_domain: '.coachaira.tech' });
+      if (location.hostname === 'chat.coachaira.tech') {
+        gtag('config', 'G-KLF92J5DWP', { cookie_domain: '.coachaira.tech' });
+      }
+    </script>
+
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#F8F4EC" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0F0D0B" media="(prefers-color-scheme: dark)" />
-    <title>Coach Aria · English you can feel</title>
+
+    <!-- Primary SEO -->
+    <title>Coach Aira · AI English Speaking Coach for Daily Practice</title>
+    <meta name="description" content="Practice speaking English daily with Coach Aira — an AI voice coach for people who know English but freeze when they speak. Free, no grammar drills." />
+    <meta name="keywords" content="english speaking practice, english conversation practice, ai english tutor, voice english coach, learn to speak english, english fluency app, speaking english fluently, english practice for nepal, english practice for india, alternative to duolingo, ai voice tutor, english speaking app, english conversation ai" />
+    <meta name="author" content="Supreme Khatiwoda" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="googlebot" content="index, follow" />
+    <link rel="canonical" href="https://coachaira.tech/" />
+
+    <!-- hreflang (English only for now) -->
+    <link rel="alternate" hreflang="en" href="https://coachaira.tech/" />
+    <link rel="alternate" hreflang="x-default" href="https://coachaira.tech/" />
+
+    <!-- Open Graph (Facebook, LinkedIn, etc.) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Coach Aira" />
+    <meta property="og:title" content="Coach Aira · AI English Speaking Coach for Daily Practice" />
+    <meta property="og:description" content="Practice speaking English daily with an AI voice coach built for people who know English but freeze when they speak. Free, voice-first, no grammar drills." />
+    <meta property="og:url" content="https://coachaira.tech/" />
+    <meta property="og:image" content="https://coachaira.tech/opengraph.jpg" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="720" />
+    <meta property="og:image:alt" content="Coach Aira — practice English speaking daily with an AI voice coach" />
+    <meta property="og:locale" content="en_US" />
+
+    <!-- Twitter / X Cards -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Coach Aira · AI English Speaking Coach" />
+    <meta name="twitter:description" content="Daily speaking practice with an AI voice coach. Built for people who know English but freeze when they speak. Free." />
+    <meta name="twitter:image" content="https://coachaira.tech/opengraph.jpg" />
+    <meta name="twitter:image:alt" content="Coach Aira — AI English speaking coach" />
+
+    <!-- Icons -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,300..800&family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="mask-icon" href="/favicon.svg" color="#C2532A" />
+
+    <!-- Performance hints -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="dns-prefetch" href="https://accounts.google.com" />
+    <link rel="dns-prefetch" href="https://aria-api-1070326192395.us-central1.run.app" />
+    <!-- Fonts load async so they never block first paint. FOUT is acceptable
+         given display=swap is already set in the URL. -->
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&family=Instrument+Serif:ital@0;1&display=swap" onload="this.onload=null;this.rel='stylesheet'" />
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" /></noscript>
+
+    <!-- Schema.org structured data (JSON-LD) -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://coachaira.tech/#organization",
+          "name": "Coach Aira",
+          "url": "https://coachaira.tech/",
+          "logo": {
+            "@type": "ImageObject",
+            "url": "https://coachaira.tech/favicon.svg",
+            "width": 512,
+            "height": 512
+          },
+          "image": "https://coachaira.tech/opengraph.jpg",
+          "description": "Voice-first AI English speaking coach. Daily speaking practice for people who know English but freeze when they have to speak it.",
+          "founder": {
+            "@id": "https://coachaira.tech/#founder"
+          },
+          "foundingDate": "2026",
+          "areaServed": { "@type": "Place", "name": "Worldwide" },
+          "knowsLanguage": "English",
+          "slogan": "Confidence, one chat at a time."
+        },
+        {
+          "@type": "Person",
+          "@id": "https://coachaira.tech/#founder",
+          "name": "Supreme Khatiwoda",
+          "jobTitle": "Founder & Solo Builder",
+          "worksFor": { "@id": "https://coachaira.tech/#organization" },
+          "description": "Solo builder of Coach Aira. Built the platform to help English learners overcome the fear of speaking through daily AI voice conversations."
+        },
+        {
+          "@type": "WebSite",
+          "@id": "https://coachaira.tech/#website",
+          "url": "https://coachaira.tech/",
+          "name": "Coach Aira",
+          "description": "AI English speaking coach for daily conversation practice.",
+          "inLanguage": "en",
+          "publisher": { "@id": "https://coachaira.tech/#organization" }
+        },
+        {
+          "@type": "WebApplication",
+          "@id": "https://coachaira.tech/#app",
+          "name": "Coach Aira",
+          "url": "https://chat.coachaira.tech/",
+          "description": "An AI voice tutor for daily English speaking practice. Real-time voice conversations that build fluency through daily reps. Built for people who already know English but freeze when speaking.",
+          "applicationCategory": "EducationalApplication",
+          "applicationSubCategory": "Language Learning",
+          "operatingSystem": "Web Browser",
+          "browserRequirements": "Requires modern browser with WebRTC support (Chrome, Safari, Edge, Firefox)",
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD",
+            "availability": "https://schema.org/InStock"
+          },
+          "audience": {
+            "@type": "EducationalAudience",
+            "educationalRole": "English language learner"
+          },
+          "featureList": [
+            "Real-time voice conversation with AI",
+            "Adaptive difficulty based on user level",
+            "In-flow grammar correction",
+            "Job interview practice scenarios",
+            "Casual conversation practice",
+            "Session-to-session memory and progress tracking",
+            "Works with any accent",
+            "No download required, browser-based"
+          ],
+          "publisher": { "@id": "https://coachaira.tech/#organization" },
+          "inLanguage": "en"
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://coachaira.tech/#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "How is this different from Duolingo or other English apps?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Duolingo and other apps teach you English — grammar rules, vocabulary lists, reading, writing. Aira does something completely different: it makes you practice speaking English. That's the one skill all those apps ignore. If you already know English but freeze when you have to speak it, that's exactly what Aira fixes."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "I already know English grammar. Will this help me?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "That's exactly who Aira is built for. Grammar knowledge and speaking fluency are different skills. Millions of people can pass an English exam but freeze in a real conversation. Aira gives you speaking reps — the only way to fix that gap."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How long until I notice a difference?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Most users feel a shift around session 8 to 10 — usually two weeks of short daily conversations. Real-world fluency in meetings or interviews shows up around week 4. The key is consistency — even 10 minutes a day compounds fast."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does it work with my accent?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. Aira is tuned for real-world English speakers from any background. You don't need to sound American. You need to sound like yourself, but more fluent."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How is this different from ChatGPT voice?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "ChatGPT is a generalist. Aira is a speaking coach — she remembers every session, tracks your fluency over time, and shapes each conversation around your specific weak spots. ChatGPT forgets you. Aira grows with you."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Is it free?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Completely free right now. Sign in with Google and start your first practice session in under a minute. No card, no trial, no catch."
+              }
+            }
+          ]
+        }
+      ]
+    }
+    </script>
+
     <script>
       // Apply theme before paint. Default is LIGHT; we only switch to dark if
       // the user has explicitly toggled it (stored in localStorage). System

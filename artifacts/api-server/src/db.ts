@@ -1,4 +1,5 @@
 import { pool } from "@workspace/db";
+import { createHash, randomInt } from "node:crypto";
 import { logger } from "./lib/logger";
 
 export async function initDb(): Promise<void> {
@@ -97,6 +98,14 @@ export async function initDb(): Promise<void> {
 
   await pool.query(`
     ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS assessment_fluency INTEGER,
+    ADD COLUMN IF NOT EXISTS assessment_vocabulary INTEGER,
+    ADD COLUMN IF NOT EXISTS assessment_grammar INTEGER,
+    ADD COLUMN IF NOT EXISTS assessment_confidence INTEGER
+  `);
+
+  await pool.query(`
+    ALTER TABLE users
     ADD COLUMN IF NOT EXISTS timezone VARCHAR(50) DEFAULT 'UTC'
   `);
 
@@ -172,6 +181,18 @@ export async function initDb(): Promise<void> {
     ADD COLUMN IF NOT EXISTS vocab_score NUMERIC(4,1)
   `);
 
+  // session_id links the row to the WS-level session so fluency POSTs can
+  // attach to the correct summary instead of guessing via "most recent".
+  await pool.query(`
+    ALTER TABLE session_summaries
+    ADD COLUMN IF NOT EXISTS session_id VARCHAR(64)
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_session_summaries_user_session
+    ON session_summaries (user_id, session_id)
+  `);
+
   await pool.query(`
     ALTER TABLE users
     ALTER COLUMN username TYPE VARCHAR(255)
@@ -194,7 +215,112 @@ export async function initDb(): Promise<void> {
     )
   `);
 
+  // Email verification:
+  //   - Add column with DEFAULT true so existing pre-migration users keep working
+  //     (they're treated as already-verified — we don't want to lock them out).
+  //   - Then change DEFAULT to false so all new INSERTs (signups) start unverified.
+  //   - Verification flow flips it to true once the 6-digit code is entered.
+  await pool.query(`
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT true
+  `);
+  await pool.query(`
+    ALTER TABLE users ALTER COLUMN email_verified SET DEFAULT false
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS email_verifications (
+      id SERIAL PRIMARY KEY,
+      email VARCHAR(255) NOT NULL,
+      code_hash TEXT NOT NULL,
+      expires_at TIMESTAMP NOT NULL,
+      consumed_at TIMESTAMP,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_email_verifications_active
+    ON email_verifications (email) WHERE consumed_at IS NULL
+  `);
+
+  // Security: block Supabase PostgREST anon/authenticated roles from all tables.
+  // No permissive policies = default deny for those roles.
+  // Service role (DATABASE_URL) bypasses RLS — app behavior unchanged.
+  await pool.query(`ALTER TABLE users ENABLE ROW LEVEL SECURITY`);
+  await pool.query(`ALTER TABLE grammar_logs ENABLE ROW LEVEL SECURITY`);
+  await pool.query(`ALTER TABLE user_memories ENABLE ROW LEVEL SECURITY`);
+  await pool.query(`ALTER TABLE session_summaries ENABLE ROW LEVEL SECURITY`);
+  await pool.query(`ALTER TABLE session_summaries_v2 ENABLE ROW LEVEL SECURITY`);
+  await pool.query(`ALTER TABLE session_logs ENABLE ROW LEVEL SECURITY`);
+  await pool.query(`ALTER TABLE user_vocabulary ENABLE ROW LEVEL SECURITY`);
+  await pool.query(`ALTER TABLE vocabulary_bank ENABLE ROW LEVEL SECURITY`);
+  await pool.query(`ALTER TABLE email_verifications ENABLE ROW LEVEL SECURITY`);
+
+  await pool.query(`
+    ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS signup_country VARCHAR(2),
+      ADD COLUMN IF NOT EXISTS signup_ip TEXT
+  `);
+
   logger.info("DB tables ready");
+}
+
+// ── Email verification helpers ──────────────────────────────────────────────
+const VERIFICATION_CODE_TTL_MINUTES = 15;
+
+function hashVerificationCode(code: string): string {
+  return createHash("sha256").update(code).digest("hex");
+}
+
+function generateSixDigitCode(): string {
+  return String(randomInt(0, 1_000_000)).padStart(6, "0");
+}
+
+// Generate a fresh 6-digit code for `email`, invalidate any prior unconsumed
+// codes, and return the plaintext (caller emails it). Stored hashed.
+export async function createEmailVerificationCode(email: string): Promise<string> {
+  const code = generateSixDigitCode();
+  const codeHash = hashVerificationCode(code);
+  await pool.query(
+    `UPDATE email_verifications SET consumed_at = NOW()
+       WHERE email = $1 AND consumed_at IS NULL`,
+    [email]
+  );
+  await pool.query(
+    `INSERT INTO email_verifications (email, code_hash, expires_at)
+     VALUES ($1, $2, NOW() + INTERVAL '${VERIFICATION_CODE_TTL_MINUTES} minutes')`,
+    [email, codeHash]
+  );
+  return code;
+}
+
+export type EmailVerifyResult = { valid: true } | { valid: false; reason: string };
+
+// Validate a user-submitted code against the most-recent unconsumed code for
+// `email`. On success the row is marked consumed (single-use).
+export async function verifyEmailCode(email: string, code: string): Promise<EmailVerifyResult> {
+  const codeHash = hashVerificationCode(code);
+  const result = await pool.query<{ id: number; code_hash: string; expires_at: string }>(
+    `SELECT id, code_hash, expires_at FROM email_verifications
+       WHERE email = $1 AND consumed_at IS NULL
+       ORDER BY created_at DESC LIMIT 1`,
+    [email]
+  );
+  if (result.rows.length === 0) {
+    return { valid: false, reason: "No active code for this email. Please request a new one." };
+  }
+  const row = result.rows[0];
+  if (new Date(row.expires_at) < new Date()) {
+    return { valid: false, reason: "Code has expired. Please request a new one." };
+  }
+  if (row.code_hash !== codeHash) {
+    return { valid: false, reason: "Incorrect code. Please double-check and try again." };
+  }
+  await pool.query(`UPDATE email_verifications SET consumed_at = NOW() WHERE id = $1`, [row.id]);
+  return { valid: true };
+}
+
+export async function markUserEmailVerified(userId: number): Promise<void> {
+  await pool.query(`UPDATE users SET email_verified = true WHERE id = $1`, [userId]);
 }
 
 export async function saveSessionSummaryV2(
@@ -210,6 +336,19 @@ export async function saveSessionSummaryV2(
   );
 }
 
+export async function getPastIeltsCueCardTopics(userId: number): Promise<string[]> {
+  const result = await pool.query<{ topic: string }>(
+    `SELECT summary_json->>'part2_topic' AS topic
+     FROM session_summaries_v2
+     WHERE user_id = $1 AND scenario = 'ielts_speaking'
+       AND summary_json->>'part2_topic' IS NOT NULL
+       AND summary_json->>'part2_topic' != ''
+     ORDER BY created_at DESC`,
+    [userId]
+  );
+  return result.rows.map(r => r.topic);
+}
+
 export async function getLatestSessionSummaryV2(userId: number): Promise<Record<string, unknown> | null> {
   const result = await pool.query<{ summary_json: Record<string, unknown> }>(
     `SELECT summary_json FROM session_summaries_v2
@@ -219,6 +358,17 @@ export async function getLatestSessionSummaryV2(userId: number): Promise<Record<
     [userId]
   );
   return result.rows[0]?.summary_json ?? null;
+}
+
+export async function getRecentSessionSummariesV2(userId: number, limit = 3): Promise<Record<string, unknown>[]> {
+  const result = await pool.query<{ summary_json: Record<string, unknown> }>(
+    `SELECT summary_json FROM session_summaries_v2
+     WHERE user_id = $1
+     ORDER BY created_at DESC
+     LIMIT $2`,
+    [userId, limit]
+  );
+  return result.rows.map(r => r.summary_json);
 }
 
 export async function getSessionCount(userId: number): Promise<number> {
@@ -510,12 +660,36 @@ export async function deleteUserMemory(userId: number, key: string): Promise<voi
   logger.info({ userId, key }, "User memory deleted");
 }
 
-export async function saveSessionSummary(userId: number, summary: string): Promise<void> {
-  await pool.query(
-    `INSERT INTO session_summaries (user_id, summary) VALUES ($1, $2)`,
-    [userId, summary]
+export async function saveSessionSummary(
+  userId: number,
+  summary: string,
+  sessionId?: string,
+): Promise<number> {
+  const result = await pool.query<{ id: number }>(
+    `INSERT INTO session_summaries (user_id, session_id, summary) VALUES ($1, $2, $3) RETURNING id`,
+    [userId, sessionId ?? null, summary]
   );
-  logger.info({ userId }, "Session summary saved");
+  const id = result.rows[0].id;
+  logger.info({ userId, sessionId, sessionSummaryId: id }, "Session summary saved");
+  return id;
+}
+
+export async function updateSessionSummaryText(summaryId: number, summary: string): Promise<void> {
+  await pool.query(
+    `UPDATE session_summaries SET summary = $1 WHERE id = $2`,
+    [summary, summaryId]
+  );
+}
+
+export async function getSessionSummaryIdBySessionId(
+  userId: number,
+  sessionId: string,
+): Promise<number | null> {
+  const result = await pool.query<{ id: number }>(
+    `SELECT id FROM session_summaries WHERE user_id = $1 AND session_id = $2 LIMIT 1`,
+    [userId, sessionId]
+  );
+  return result.rows[0]?.id ?? null;
 }
 
 export async function getRecentSummaries(userId: number, limit = 3): Promise<string[]> {
@@ -595,6 +769,20 @@ export async function saveInitialLevel(userId: number, level: number): Promise<v
     [level, userId]
   );
   logger.info({ userId, level }, "Initial fluency level saved");
+}
+
+export async function saveAssessmentScores(
+  userId: number,
+  scores: { fluency: number; vocabulary: number; grammar: number; confidence: number }
+): Promise<void> {
+  await pool.query(
+    `UPDATE users
+     SET assessment_fluency = $1, assessment_vocabulary = $2,
+         assessment_grammar = $3, assessment_confidence = $4
+     WHERE id = $5`,
+    [scores.fluency, scores.vocabulary, scores.grammar, scores.confidence, userId]
+  );
+  logger.info({ userId, ...scores }, "Assessment dimensional scores saved");
 }
 
 export async function getSessionSummaryCount(userId: number): Promise<number> {

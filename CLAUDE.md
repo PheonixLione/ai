@@ -1,176 +1,144 @@
-# CLAUDE.md — AI English Tutor (Coach Aria)
+# CLAUDE.md — Coach Aria (AI English Tutor)
 
-═══════════════════════════════════════
-PRODUCT MISSION — WHAT COACH ARIA ACTUALLY IS
-═══════════════════════════════════════
+## MISSION (read-only, do not change wording)
+Coach Aria = confidence+fluency builder, NOT only a grammar corrector. Real enemy = fear of speaking, not bad grammar.
+Every code/prompt/arch decision must keep conversation warm, natural, human — robotic = wrong direction.
 
-Coach Aria is NOT just a grammar corrector.
-It is a confidence + fluency builder.
+WHAT IT FIXES (priority order): (1) Fear of speaking — safe space for mistakes. (2) Vocabulary gaps — right word, right time. (3) Fluency — smooth, natural flow. (4) Grammar — side effect of conversation, not main focus.
 
-THE REAL ENEMY: Fear of speaking English,
-not just bad grammar.
+HOW IT WORKS: AI has real conversations → secretly analyzes level while talking → adapts training to push next level (like smart gym program) → grows WITH user across sessions, not a static tool.
 
-WHAT IT FIXES (in order of priority):
-1. Fear of speaking — the biggest blocker for
-   most people. Safe space to make mistakes.
-2. Vocabulary gaps — not knowing the right word
-   at the right time.
-3. Fluency — smooth, natural flow of speaking.
-4. Grammar — but as a side effect of natural
-   conversation, not the main focus.
+HOW IT DETECTS LEVEL: Pauses = uncertainty. Short sentences = low confidence. Tone/rhythm/word choice patterns. Builds full picture of weaknesses over time.
 
-HOW IT WORKS:
-- AI has REAL conversations with the user
-- While talking, it secretly analyzes their level
-- It adapts training to push them to the next
-  level — like a smart gym program that gets
-  harder as you get stronger
-- It grows WITH the user — not a static tool
+SILENCE DETECTION: Paused thinking → keep listening. Finished speaking → respond. This distinction is CRITICAL to the experience.
 
-HOW IT DETECTS LEVEL (the secret sauce):
-- Pauses — where you hesitate = where you're unsure
-- Sentence length — short sentences = low confidence
-- Way of speaking — tone, rhythm, word choice patterns
-- Over time it builds a full picture of exactly
-  where you're weak
+ARCHITECTURE: Gemini Live handles real-time conversation (fast, no lag) → after session, separate Gemini call analyzes deeply → generates structured coaching summary → injected into next session's system prompt → every session builds on the last (progressive adaptive coaching).
 
-SMART SILENCE DETECTION:
-- User paused while thinking → keep listening
-- User finished speaking → now respond
-- This distinction is CRITICAL to the experience
+WHAT MAKES IT DIFFERENT: Adaptive upskilling, not just correction. Understands fear + confidence level, not just grammar. Conversation partner that secretly coaches while chatting. Grows with user across sessions.
 
-THE ARCHITECTURE:
-- Gemini Live API handles the real-time conversation
-  (fast, no lag, feels natural)
-- After each session, a separate Gemini call
-  analyzes the conversation deeply and generates
-  a structured coaching summary
-- That summary is injected into the next session's
-  system prompt — so the AI knows what to focus on
-- Every session builds on the last — progressive
-  adaptive coaching
+WHO IT'S FOR: The "Passive to Active" gap — billions across Africa, South/Southeast Asia who are academically capable, can read/write/pass exams in English, but freeze when speaking. Talented people held back by one missing skill. Existing solutions fail them: Duolingo = not speaking focused, Speak App = expensive, ChatGPT Voice = no structure/progression/memory, human tutors = too expensive for this demographic.
 
-WHAT MAKES THIS DIFFERENT:
-- It's not just correction — it's adaptive upskilling
-- It understands fear and confidence level,
-  not just grammar
-- It's a conversation partner that secretly
-  coaches you while chatting
-- It grows WITH the user across sessions
+TARGET USER PROFILE: Smart, academically capable. Can read + write English. Understands spoken English. Knows vocabulary on paper. Freezes when they have to SPEAK. Forgets words they actually know. Gets anxious mid-sentence. Needs reps, not lessons.
 
-EVERY code change, prompt edit, or architecture
-decision must serve this mission. If a change
-makes the conversation feel less natural, less
-warm, or more robotic — it goes against the
-mission, even if it's technically "better."
+## Graph: graphify-out/
+Use before grep for structural/"where is X"/"what calls Y" questions.
+Built 2026-05-02. 432 nodes · 465 edges · 104 communities. 77.7× token reduction per query. **Stale after 2026-05-07 changes (turn control, tools, scoring, per-session IELTS). Run `/graphify . --update` before querying.**
+God nodes (by edge count): `attachCoachingSession` (19), `attachAssessmentSession` (14), `useAudioPipeline` (12), `attachGeminiLiveRelay` (11), `buildSystemInstruction` (11), `CoachingScreen` (11), `customFetch` (10), `AssessmentScreen` (9).
+Commands: `/graphify query|path|explain`. Re-index after non-trivial moves: `/graphify . --update`. Graph = fast index, not authoritative.
 
-═══════════════════════════════════════
-
-> **NOTE TO ANY FUTURE EDITOR (human or AI):** The PRODUCT MISSION section above is load-bearing context for every decision in this codebase. Do not remove it. Do not "consolidate" it. Do not modify its wording. It stays at the top, verbatim, forever.
-
-## Overview
-Real-time AI English conversation coach. Flow: log in → scenario or assessment → spoken conversation → corrections → dashboard.
-
-## Stack & Structure
-**Backend** (`artifacts/api-server/`, `aria-api`): Express ^5, ws, @google/genai (Vertex), pg, drizzle-orm, pino. Key: `gemini-live.ts` (router), `assessment-handler.ts`, `coaching-handler.ts`, `db.ts`, `shared/{prompts,gemini-utils}.ts`, `lib/{logger,jwt-utils,email,session-limits}.ts`, `routes/*`.
-**Frontend** (`artifacts/english-tutor/`, `aria-frontend`): React, Vite, Tailwind, motion. Key: `src/screens/`, `src/hooks/`, `src/components/`, `src/lib/`.
-**Shared**: `packages/db/`, `packages/api-zod/`. TypeScript ~5.9, pnpm catalog workspace.
-
-## Architecture
-**Browser** ⇄ WebSocket `/api/ws/gemini-live?scenario=X&token=JWT`. Uplink: PCM Int16 16kHz + JSON ctrl. Downlink: JSON.
-**`aria-api`**: `gemini-live.ts` router-only — JWT → gates → dispatch `attachAssessmentSession` or `attachCoachingSession`. REST on `/api/...`.
-**Vertex Gemini Live**: `@google/genai`, `vertexai:true`, model `gemini-live-2.5-flash-native-audio`. `responseModalities: AUDIO`, `temperature: 0.5`, `automaticActivityDetection: disabled`.
-**Supabase Postgres** via `DATABASE_URL` — see Database.
+## Quick Map
+- Backend `artifacts/api-server/` (aria-api): Express 5, ws, @google/genai (Vertex), pg, drizzle, pino. Router=`gemini-live.ts`; handlers=`assessment-handler.ts`/`coaching-handler.ts`; shared=`shared/{prompts,gemini-utils,phonetic}.ts`.
+- Frontend `artifacts/english-tutor/` (aria-frontend): React 19+Vite 7+Tailwind 4+motion. Screens: AuthScreen, CoachingScreen, AssessmentScreen, DashboardScreen, MemoryScreen, LandingScreen. Host routing: `coachaira.tech`→landing, `chat.coachaira.tech`→app.
+- Workspace pkgs: `lib/{db,api-zod,api-spec,api-client-react}`, `scripts/`. TypeScript 5.9, pnpm 10.
+- Postgres via `DATABASE_URL` (Supabase). Schema in `db.ts initDb()` (additive migrations only).
+- Gemini Live: `vertexai:true`, model `gemini-live-2.5-flash-native-audio`, `responseModalities:AUDIO`, `temperature:0.5`, `automaticActivityDetection:disabled` (§11.6). Post-session summaries: `gemini-2.0-flash` via REST.
+- WS `/api/ws/gemini-live?scenario=&token=`. JWT on upgrade; invalid→close `4401`. Heartbeat 25s ping/15s pong (40s grace).
+- Router gates (order): JWT verify → rapid-reconnect abuse → account age (2s) → concurrent slot (1/user) → daily session limit (4/day) → daily audio limit (1hr/day) → dispatch.
+- Deploy: Cloud Build → Artifact Registry → Cloud Run. Services: `aria-api` (Node), `aria-frontend` (nginx+SPA). Update detection: `VITE_BUILD_ID` → `/version.txt` polled every 60s.
 
 ## Rules — DO NOT VIOLATE
-**5.1 Assessment vs Coaching isolation (load-bearing).** `assessment-handler.ts` and `coaching-handler.ts` share NO executable code. Shared data/types only go in `shared/`. **If it's behavior, duplicate it; if it's data/types, share it.**
-**5.2 `gemini-live.ts` router is read-only.** JWT → gates → dispatch. Once dispatched, never touches the WebSocket again.
-**5.3 Frontend screens own their own WS + audio wiring.** `AssessmentScreen` / `CoachingScreen` each instantiate `useAudioPipeline` + `useWebSocket` and tune `silenceFramesToEnd` per screen. Don't factor into a "live session" parent.
-**5.4 Never await DB writes inside tool-call handlers.** All write-only tools fire-and-forget. Awaiting Supabase adds ~1.3s per call. Only `list_user_memories` awaits.
+**5.1** `assessment-handler.ts` / `coaching-handler.ts` share NO executable code. Behavior→duplicate; data/types→`shared/`.
+**5.2** `gemini-live.ts` router read-only. JWT→gates→dispatch. Never touches WS after dispatch.
+**5.3** `AssessmentScreen`/`CoachingScreen` each own `useAudioPipeline`+`useWebSocket`. Don't factor into parent.
+**5.4** Never await DB writes in tool-call handlers. Fire-and-forget. Only `list_user_memories` awaits.
 
-## Deployment
-GCP project `ai-english-tutor-494506`, `us-central1`. Frontend `aria-frontend-1070326192395.us-central1.run.app`, API `aria-api-1070326192395.us-central1.run.app`. Images `us-central1-docker.pkg.dev/ai-english-tutor-494506/aria-repo/{frontend,api-server}:<tag>`. Required flags: `--min-instances=1`, `--session-affinity`, `--timeout=3600`. See DEPLOY.md. No staging.
-**Env vars**: `DATABASE_URL`, `JWT_SECRET` (secrets), `PORT`, `VITE_API_URL`, `VITE_GOOGLE_CLIENT_ID` (build-time), `EMAIL_*`, `NODE_ENV` (optional).
+## Audio Pipeline — load-bearing
+- `forwardAudioChunk()` guard order (DO NOT REORDER): `!geminiSession`, `turnInterrupted`, `!inActivityWindow`, `aiSpeaking`, `bargeInCooldown`, `chunkRateLimiter`, `pcmRms < SERVER_SILENCE_RMS_THRESHOLD`.
+- **`inActivityWindow` lifecycle**: Opens on VAD `activityStart`. Stays open through VAD silence — only closes on button press (`user_done_speaking`), barge-in release (`bargeInEnd`), `end_of_turn`, timeout (60s), or disconnect. No silence-based constants gate audio forwarding.
+- **Barge-in** (coaching only): hold button or hold Spacebar to interrupt AI and speak. Release = `bargeInEnd` + `user_done_speaking` (AI replies). Binary PCM flows during barge-in; VAD suppressed via `isBargeInActiveRef`. **Do NOT add `isBargeInActiveRef` to binary-send guard** — silences user.
+- `ChunkRateLimiter`: >100/s=abuse→drop.
 
-## Database
-Tables in `db.ts` `initDb()`, additive migrations:
-- `users` — `username` UNIQUE lowercased; `password_hash` NULL for Google-only; `initial_level`, `timezone`, streak fields, `google_id` UNIQUE, `avatar_url`.
-- `grammar_logs` — session_id, user_id (FK SET NULL), original/corrected, mistake_type.
-- `user_memories` — UNIQUE `(user_id, key)`, upserted.
-- `session_summaries` (V1) — fluency_score, pace/sentence/vocab scores.
-- `session_summaries_v2` (JSONB) — `summary_json`. Only `job_interview` / `casual_chat`.
-- `session_logs` — duration_seconds. Drives streak + dashboard.
-- `vocabulary_bank` (50 seed words), `user_vocabulary` UNIQUE `(user_id, word)`.
-- `email_verifications` — code_hash (sha256), 6-digit, 15-min TTL, single-use.
+## Turn Control — load-bearing
+- **"I'm Done" button + Enter key**: Both AssessmentScreen and CoachingScreen. Sends `user_done_speaking` → server sends `activityEnd` to Gemini. `donePressedThisTurn` disables button until next `turnComplete`.
+- **Synthetic activityStart on button press**: If `user_done_speaking` arrives without prior `activityStart` (user pressed button before VAD threshold), server sends synthetic `activityStart` + `activityEnd` pair. Ensures Gemini always responds to button press regardless of VAD state. Both handlers (§5.1).
+- **Audio window stays open until button**: `inActivityWindow` opens on first `activityStart` (VAD speech detection) and stays open until `user_done_speaking` (button/Enter) or `bargeInEnd`. VAD silence (`activityEnd`) does NOT close the window or reset `activitySignalSent` — audio keeps forwarding through pauses. This applies to BOTH assessment and coaching handlers. Safety: `ACTIVITY_WINDOW_TIMEOUT_MS=60000` auto-closes if no button press within 60s.
+- **`geminiActivityOpen` removed from assessment**: `activitySignalSent` now serves both purposes (preventing duplicate activityStart and tracking Gemini window state) since it's no longer reset on VAD silence.
+- **Assessment has no Interrupt button**: Assessment is Q&A flow only — no barge-in needed.
+- **Barge-in release = done**: In coaching, releasing Interrupt button or Spacebar sends both `bargeInEnd` and `user_done_speaking`, so user doesn't need to press two buttons.
+- **7-min Gemini injection** (all coaching scenarios): At 7 minutes, server injects `sendRealtimeInput({ text: "INSTRUCTIONS: You have about 2 minutes remaining..." })` into Gemini session. Model receives time signal to wrap up gracefully. IELTS uses this to trigger session-end feedback delivery. **Must use `sendRealtimeInput`, NOT `sendClientContent`** — `sendClientContent` crashes chirp3 audio pipeline with "audio/x-raw-tokens requires ContentChunk.tokens.token_ids" error (§11.9).
 
-## WebSocket Protocol
-Endpoint: `wss://<host>/api/ws/gemini-live?scenario=<s>&token=<JWT>`. JWT verified on upgrade; invalid → close `4401`.
-**Browser → Server**: PCM Int16 16kHz | `activityStart` | `activityEnd` | `interrupt` | `bargeInStart` | `bargeInEnd` | `pong` | `text`.
-**Server → Browser**: `ready` | `audio` | `turnComplete` | `activityState` | `transcript` | `grammar_correction` | `correction_prompt` | `vocabulary_taught` | `assessment_complete` | `sessionWarning` | `sessionLimit` | `vad_error` | `error` | `ping`.
-**Heartbeat**: 25s ping / 15s pong (40s grace).
+## Assessment Scoring — IELTS-style
+- 4 dimensions: Fluency, Vocabulary, Grammar, Confidence (each 1–10).
+- `complete_assessment` tool returns 4 scores + 4 feedback strings + message + user facts.
+- Server computes `level = Math.round(avg of 4 scores)`. Fire-and-forget `saveAssessmentScores()` persists to DB.
+- DB columns: `assessment_fluency`, `assessment_vocabulary`, `assessment_grammar`, `assessment_confidence` on `users` table.
+- Frontend shows animated score bars with dimensional breakdown (coral/amber/emerald/sky).
+- Rubric bands: shared constant `IELTS_SCORING_RUBRIC` in `shared/prompts.ts`. Used by both onboarding assessment and post-session coaching analysis.
 
-## Audio Pipeline
-Mic → ScriptProcessorNode (2048) → RMS VAD → Int16 16kHz → `ws.send`. Server `forwardAudioChunk()` guards (DO NOT REORDER): `!geminiSession`, `turnInterrupted`, `!inActivityWindow`, `aiSpeaking`. Gemini 24kHz → `{type:"audio"}` UNLESS `turnInterrupted` or `postTurnAudioBlocked` (§11.1) → `enqueueAiAudio()` with fade-in + masterGain ramp.
-**No `MIN_SPEECH_FRAMES` gate.** Once `activityStart` fires, `activityEnd` MUST eventually fire on silence — a min-speech gate caused deadlock. Stuck listening is worse than spurious noise turns.
-**ChunkRateLimiter**: real speech ~20/s; >100/s = abuse.
-**Barge-in**: Binary PCM flows during barge-in; VAD suppressed via `isBargeInActiveRef`. Spacebar = single-tap interrupt, NOT hold. **Do not re-add `isBargeInActiveRef` to the binary-send guard** — silences the user.
+## System Prompts — load-bearing
+- `ONBOARDING_SYSTEM_PROMPT` Q1/Q2/Q3 wording is load-bearing; do not expand or rephrase. Contains SPEAKING PACE block — do not remove.
+- Onboarding uses `ONBOARDING_SYSTEM_PROMPT` ALONE (no `SESSION_OPENING_RULES`).
+- `job_interview`/`casual_chat`/`ielts_speaking`: V2 profile injection via `buildV2Profile()`. Placeholders: `[SESSION_NUMBER]`, `[BEGINNER/INTERMEDIATE/ADVANCED]`, `[WEAK_AREAS]`, `[IMPROVING_AREAS]`, `[MASTERED_AREAS]`, `[REPEAT_VOCAB]`, `[NATURAL_VOCAB]`, `[MASTERED_VOCAB]`, `[LEARNED_FILLERS]`, `[CONFIDENCE_SCORE]`, `[PAUSE_FREQ]`, `[PAST_TOPICS]`, `[SESSION_FOCUS]`, `[INSTRUCTIONS]`, `[SESSION_SUMMARY]`, `[IELTS_FLUENCY]`, `[IELTS_VOCABULARY]`, `[IELTS_GRAMMAR]`, `[IELTS_CONFIDENCE]`, `[IELTS_STRENGTHS]`, `[IELTS_AREAS_TO_IMPROVE]`. Source: latest `session_summaries_v2.summary_json`.
+- **Casual chat grammar = severity-based** (not drill-based): matches job_interview's LOW/MID/HIGH model. No "say it back to me" drill — confidence-first approach. Changed from 6-step correction drill.
+- **Coaching freeze rescue protocol**: 4-step structured escalation (5s wait → 10s gentle nudge → 15s scaffold with options → 20s pivot topic). Applies to all coaching scenarios (casual_chat, job_interview). IELTS has its own Part 2 rescue.
+- **Session-count adaptation**: Sessions 1-3 COMFORT mode (max patience, celebrate everything), 4-7 BUILDING (start pushing gently), 8+ GROWTH (challenge more, expect more). Driven by `[SESSION_NUMBER]` placeholder.
+- **In-context vocabulary upgrade**: AI models better alternatives naturally when user uses weak/vague words (e.g., user says "good" → AI uses "enjoyable"). No explicit correction — lead by example.
+- **Casual chat uses profile level**: Starts at `[BEGINNER/INTERMEDIATE/ADVANCED]` from V2 profile instead of detecting from scratch each session.
+- `ielts_speaking`: `IELTS_SPEAKING_PROMPT_TEMPLATE` — IELTS examiner persona, 3-part structure (Part 1 familiar topics → Part 2 cue card monologue → Part 3 abstract discussion), semantic transition phrases as self-checkpoints (no turn counting), Option C hybrid level adaptation (topic difficulty adapts silently, structure stays rigid), no grammar drill mid-test (log_grammar_error tool response overridden), session-end feedback with estimated band + pronunciation disclaimer, cue card topic bank (10 topics, 3 tiers), rescue mechanism for Part 2 freezes. Vocab word injection skipped (`buildSystemInstruction` guards `scenario !== "ielts_speaking"`).
+- **IELTS topic repetition prevention**: Part 2 cue cards avoid repeats via `[PAST_IELTS_CUECARD_TOPICS]` placeholder — populated by `getPastIeltsCueCardTopics()` DB query (all past `part2_topic` values across IELTS sessions). Part 1/3 topics use `[PAST_TOPICS]` (best-effort, model-generated). `buildV2Profile` merges IELTS-specific fields (`part1_topics`, `part3_topics`, `part2_topic`) into `[PAST_TOPICS]`. Bank exhaustion rule: pick least-recently-used, change 1-2 bullet points, never announce reuse. IELTS V2 schema includes `topics_discussed` (union of all parts) for cross-scenario compatibility.
+- Position of `CRITICAL — TOOL CALL TIMING` block at end of onboarding prompt is load-bearing (§11.4).
 
-## Vertex 2.5 Quirks (load-bearing)
-**11.1 Post-turnComplete rephrased audio.** Vertex sometimes emits a 2nd audio turn after turnComplete. Dropped via `postTurnAudioBlocked`: armed after turnComplete if NOT `inActivityWindow` AND NOT same-frame `toolCall` AND NOT `toolCallInTurn` AND `audioSentThisTurn` (defense-in-depth: a turn that never sent audio can't produce a rephrase). Cleared on activity events, toolCall arrival, after `sendToolResponse`.
-**11.2 `tool_call` + `turn_complete` cross-frame split.** Vertex splits these across frames. Per-message `!msg.toolCall` catches same-frame; `toolCallInTurn` flag catches split-frame — set on toolCall arrival, cleared on next user input. Without it, standalone turnComplete arms rephrase block and drops post-tool audio.
-**11.3 Runaway `save_user_memory` retry.** Vertex retries 20+ times on non-`success`. **Fix**: dedup + per-turn cap BOTH return `{output:"success", note:"already_saved"}`. Cap resets on user `activityStart`. **`note: "rate_limited"` does NOT silence Vertex** (logs 2026-04-30 user 42: 25 retries in 9s after `note:"rate_limited"`; same session shows Vertex stops on the very first `note:"already_saved"` at 15:31:26.248). Use `already_saved` for both branches even though the cap branch hasn't actually persisted the fact — Layer 3's `userTurnsCompleted` gate still enforces 3 real user turns. The retry storm caused by `rate_limited` was the upstream root cause of phantom turn-counter increments and premature `complete_assessment` (user heard 9s of silence, said "hello?" to wake Aria → fresh `activityStart` → `savesThisTurn` reset → next save succeeded → storm broke, but the "hello?" turn falsely incremented `userTurnsCompleted`).
-**11.4 Premature `complete_assessment` after Q1.** User front-loads facts → Vertex skips Q2/Q3. Three-layer fix: (1) prompt linear 4-TURN flow + "STOP. Wait for user." + `CRITICAL — TOOL CALL TIMING` at end (position load-bearing); (2) save-cascade collapse: Q1→name, Q2→job, Q3→english_goal + `MAX_SAVES_PER_TURN = 1`; (3) server gate: `userTurnsCompleted < 3` → `{output:"rejected", reason:"Ask ONLY question N next, then STOP."}`.
-**11.5 SDK instance reuse → 1007.** Stale state → 1007 "Precondition check failed". **Fix**: fresh `GoogleGenAI` per WS connection + 3s `GEMINI_SESSION_COOLDOWN_MS`.
-**11.6 `automaticActivityDetection` must stay disabled.** Built-in VAD conflicts with our manual signals; both enabled → erratic turns.
-**11.7 Noise-induced activity events tear down §11.2 (assessment only).** During save cascade, `aiSpeaking` false → VAD fires noise activity events → §11.2 torn down → Q2 dropped. **Fix**: gate protection-state mutations on `!toolCallInTurn` in real-turn branches. While `toolCallInTurn=true`, events are noise — don't touch `userTurnsCompleted`/`savesThisTurn`/`toolCallInTurn` (only `bargeIn*` clear it). `postTurnAudioBlocked` still cleared. Per §5.1, coaching-handler NOT changed.
-**11.8 `toolCallInTurn` persisted across turns, blocking `userTurnsCompleted` (fixed 2026-04-30).** §11.7 stopped clearing `toolCallInTurn` on activity events to protect cascades, but it was only cleared on `bargeIn*`. In normal assessment (no barge-in), `toolCallInTurn` stayed true from the first `save_user_memory` onward → every later `activityEnd` skipped `userTurnsCompleted++` → `complete_assessment` rejected (1 < 3) → Aria re-asked Q2. **Fix**: clear `toolCallInTurn` on `turnComplete`, AFTER the `postTurnAudioBlocked` arming check. Safe because `audioSentThisTurn` independently guards the cross-frame split case (§11.2). `audioSentThisTurn` also reset on `turnComplete`.
+## Post-Session Flow
+- Triggered on WS close if `userId` exists and `sessionDurationSecs > MIN_MEANINGFUL_SESSION_SECONDS`.
+- V1 summary: mechanical fallback saved immediately → upgraded by `gemini-2.0-flash` REST call asynchronously.
+- V2 summary: structured JSON via `gemini-2.0-flash` for `job_interview`/`casual_chat`/`ielts_speaking`. Stored in `session_summaries_v2.summary_json`. Includes `session_assessment` block with 4-dimension IELTS scores (Fluency, Vocabulary, Grammar, Confidence 1-10) + feedback + strengths + areas_to_improve. Consumed by `buildV2Profile` for next session's prompt. V2 prompt now includes previous session's measured fluency breakdown (pace/sentence/vocab scores) as calibration context for AI scoring.
+- `confidence` (qualitative: pause_frequency, sentence_length, observations) and `session_assessment.confidence` (IELTS-calibrated 1-10 score) coexist — different purposes.
+- **Rolling level**: `buildV2Profile` accepts last 3 V2 summaries via `getRecentSessionSummariesV2()`. `computeRollingLevel()` averages level across recent sessions (not snapshot from last session). `computeRollingScore()` averages IELTS dimension scores. Single bad session won't reset perceived level.
+- Streak update gated on summary persistence (no summary = no streak increment).
+- Fluency signals (pause count, word count, avg pause) POSTed by client at session end.
 
-## System Prompts (`shared/prompts.ts`)
-`buildSystemInstruction(scenario, memories, summaries, fluencyScore, vocabWord, moodHint, lastSummaryV2, sessionCount)`:
-- `onboarding` → `ONBOARDING_SYSTEM_PROMPT` alone (NO `SESSION_OPENING_RULES`).
-- `job_interview` / `casual_chat` → `SESSION_OPENING_RULES` + scenario template (V2 profile) + session-start + memories + mood + vocab + `TOOL_INSTRUCTIONS`.
-- other → legacy `COACH_ARIA_CORE`.
+## Tools — load-bearing
+- **Assessment**: only `complete_assessment` (1 tool). `save_user_memory`/`list_user_memories`/`delete_user_memory` removed — caused Vertex retry cascades.
+- **Coaching**: 5 base tools — `log_grammar_error`, `save_user_memory`, `mark_vocabulary_taught`, `delete_user_memory`, `list_user_memories`. IELTS adds 6th: `send_answer_guidance` (conditionally declared for `ielts_speaking` only). Tool call instructions embedded in Part 1/2/3 structure blocks. Server computes hints via `computeIeltsHints()` (structure per part + personalized tips from V2 profile scores), sends `questionHint` WS message to frontend, replies `{ output: "success" }` to Gemini. Frontend shows left-side `IeltsHintCard` during user's turn, clears on `ai-speaking` state change. Desktop only (V1).
+- **All coaching tool responses are pure status codes** — no instructions, no `mandatory_next_step`, no `reason` text. System prompt is the single source of truth for behavior (drill protocol, IELTS no-drill, etc.). Instructions in tool responses caused Vertex re-planning → double-replies / two-questions-in-one-turn. Response shapes: `{ output: "success" }`, `{ output: "skipped" }` (phonetic gate rejected), `{ output: "ignored" }` (key not in allowlist). Only `list_user_memories` carries data (awaited read, model explicitly requested it).
+- **`log_grammar_error` "skipped" response**: When phonetic gate rejects a correction (ASR disagrees with model's `original_text`), response is `{ output: "skipped" }`. `TOOL_INSTRUCTIONS` tells model: "skipped" = ambiguous audio, do NOT drill.
+- All write tools fire-and-forget (§5.4). Only `list_user_memories` awaits (coaching only).
+- `complete_assessment` server-gated `userTurnsCompleted < 3` → rejected (§11.4). Budget: max 5 calls.
+- `save_user_memory` ALWAYS success-shaped. **Never return `note:"rate_limited"`** — triggers Vertex retry storm (§11.3).
+- `MEMORY_KEY_ALLOWLIST` in `shared/gemini-utils.ts`. Unknown keys→`{ output: "ignored" }`.
 
-`ONBOARDING_SYSTEM_PROMPT` is intentionally lean — Q1/Q2/Q3 wording is **load-bearing; do not expand or rephrase**. V2 placeholders (`[SESSION_NUMBER]`, `[BEGINNER/INTERMEDIATE/ADVANCED]`, `[WEAK_AREAS]`) injected from latest `session_summaries_v2.summary_json`. `buildSessionStartBlock` / `buildFluencyBlock` / `buildMoodBlock` + `inferMoodHintFromContext` provide per-session context.
+## Session Limits
+- 9-min hard cap; 2-min warning at 7 min. `MIN_MEANINGFUL_SESSION_SECONDS=30`.
+- `DAILY_SESSION_LIMIT=4` sessions/user/UTC-day (admins exempt). `DAILY_AUDIO_LIMIT_SECONDS=3600`.
+- Concurrent: 1 active session per user (in-memory Map). NO global cap across users.
+- `GEMINI_SESSION_COOLDOWN_MS=3000`. >5 connects/30s without turnComplete→abuse signal. `audioWithoutTurnTimer` 10s→failure.
+- `MIN_ACCOUNT_AGE_MS=2000`. `recordSessionFailure` on Gemini 1008+abuse codes (NOT 1006/1007).
 
-## Tools
-**Assessment**: `complete_assessment(level, message)` — gated `userTurnsCompleted < 3` → rejected; else cooldown + `assessment_complete` + fire-and-forget `saveInitialLevel`. `save_user_memory(key, value)` — allowlist → dedup → per-turn cap → DB fire-and-forget; always success-shaped. `list_user_memories()` **awaited**. `delete_user_memory(key)` — fire-and-forget.
-**Coaching**: same memory tools plus `log_grammar_error(original, corrected, type)` — fire-and-forget DB, sends `grammar_correction` + `correction_prompt`, returns success with `mandatory_next_step`. `mark_vocabulary_taught(word)` — sends `vocabulary_taught`, fire-and-forget DB.
-
-**MEMORY_KEY_ALLOWLIST** (`shared/gemini-utils.ts`): name, nickname, age, city, country, job, hobby/hobbies, goal, english_goal, native_language, interests, family, personality, learning_style, favourite_topics, level, education, school/university/college, major, year/grade/semester. Unrecognised → rejected.
-
-## Session Limits (`lib/session-limits.ts`)
-9-min hard cap; 2-min warning at 7 min. `MIN_MEANINGFUL_SESSION_SECONDS = 30`. Concurrent-session slot per user. Account-age gate. Cooldown `GEMINI_SESSION_COOLDOWN_MS = 3000`. Recent-connect abuse: >5/30s without turnComplete → failure. `audioWithoutTurnTimer`: 10s no turnComplete → failure. `ChunkRateLimiter`: >100/s → drop. Daily audio quota from `session_logs`. `recordSessionFailure` on Gemini 1008 + abuse (NOT 1006/1007).
-
-## Frontend
-- `AssessmentScreen` — `silenceFramesToEnd: 18`, `scenario: "onboarding"`. Skip after 3 min → level 5. 3.5s delay on `assessment_complete`.
-- `CoachingScreen` — `silenceFramesToEnd: 18`. Scenarios `casual_chat` / `job_interview`. Barge-in + scenario picker + feedback rail.
-- `useWebSocket` 12s timeout. `useAudioPipeline` exposes `isAiSpeakingRef`, `sessionActiveRef`, `fluencySignalsRef`, `micVolumeRef`, `aiAnalyserRef`.
+## Vertex 2.5 Quirks
+See `docs/VERTEX_QUIRKS.md`. Active: §11.1 rephrase-block · §11.2 cross-frame split · §11.3 retry storm · §11.4 premature assessment · §11.5 SDK reuse · §11.6 VAD disabled · §11.7 noise teardown · §11.8 toolCallInTurn persistence · §11.9 sendClientContent crashes chirp3.
 
 ## Constants — DO NOT CHANGE WITHOUT TESTING
 | Constant | Where | Value | Reason |
 |---|---|---|---|
-| `SPEECH_THRESHOLD` | useAudioPipeline | 0.008 | Lower → false-trigger on breathing. |
-| `NOISE_SPIKE_TOLERANCE` | useAudioPipeline | 3 frames | Sticky-silence debounce; noisy mics never fire activityEnd otherwise. |
-| `MIN_START_FRAMES` | useAudioPipeline | 2 frames | Leading-edge debounce. **Floor 2** — 1 re-creates ghost-window failure. |
-| `COACHING_SILENCE_FRAMES` | CoachingScreen | 18 (~760 ms) | Snappy reply latency. |
-| `ASSESSMENT_SILENCE_FRAMES` | AssessmentScreen | 18 | Longest mid-pause 7 frames; 2.5× margin. **Don't lower below 18.** |
-| `temperature` | both handlers | 0.5 | 0.6 → canned; 0.4 → too rigid. |
-| `MAX_SAVES_PER_TURN` (coach/assess) | per-handler | 2 / 1 | Assess=1 collapses post-Q1 cascade. Per §5.1. |
-| `REQUIRED_USER_TURNS` | assessment-handler | 3 | Server gate on `complete_assessment`. |
-| `GEMINI_SESSION_COOLDOWN_MS` | shared/gemini-utils | 3000 | SDK concurrency insurance. |
-| `MAX_SESSION_DURATION_MS` | session-limits | 9 min | 2-min warning at 7 min. |
-| `MIN_MEANINGFUL_SESSION_SECONDS` | session-limits | 30 | Shorter sessions skip streak/dashboard. |
-| Heartbeat | both handlers | 25s ping / 15s pong | 40s grace; <30s tripped on cellular blips. |
-| `FIRST_CHUNK_BUFFER` / `BUFFER_AHEAD` / `MAX_DRIFT` / fade-in | useAudioPipeline | 50/80/500 ms + 256 samples + 15 ms | Eliminates clicks/seam artifacts. |
+| `SPEECH_THRESHOLD` | useAudioPipeline | 0.008 | Lower→false-trigger on breathing |
+| `MIN_START_FRAMES` | useAudioPipeline | 2 frames | **Floor 2** — 1 re-creates ghost-window failure |
+| `ACTIVITY_WINDOW_TIMEOUT_MS` | both handlers | 60000 | Safety auto-close if no button press within 60s |
+| `SERVER_SILENCE_RMS_THRESHOLD` | both handlers | 0.005 | Server-side silence gate — drops frames below RMS threshold to prevent phantom ASR during pauses |
+| `temperature` | both handlers | 0.5 | 0.6→canned; 0.4→too rigid |
+| `MAX_SAVES_PER_TURN` | coaching-handler | 2 | Assessment has no save tools |
+| `REQUIRED_USER_TURNS` | assessment-handler | 3 | Server gate on `complete_assessment` |
+| `GEMINI_SESSION_COOLDOWN_MS` | shared/gemini-utils | 3000 | SDK concurrency insurance |
+| `FIRST_CHUNK_BUFFER`/`BUFFER_AHEAD`/`MAX_DRIFT`/fade-in | useAudioPipeline | 50/80/500ms+64 samples+15ms | Eliminates clicks/seam artifacts. Fade 256→64 (2.7ms): prevents consonant clipping |
+| Voice | both handlers | Aoede | Clear warm female voice for English tutoring |
+| `POST_AI_ECHO_GRACE` | useAudioPipeline | 300ms | Echo tail window after AI stops; 150ms was too short for laptop speakers |
+| `ADAPTIVE_SAFETY_MULT` | useAudioPipeline | 2.5 | Multiplier for adaptive noise floor → threshold |
+| `ADAPTIVE_FLOOR`/`CEIL` | useAudioPipeline | 0.008/0.04 | Bounds for adaptive threshold drift |
+| `EXPECTED_FRAME_MS` | useAudioPipeline | 42 | Expected ms/frame; deviation >20% triggers scale correction |
+| Spurious start limit | useAudioPipeline | 4 in 90s | Triggers PTT suggestion banner |
+| Echo onset window | useAudioPipeline | 300-800ms post-AI | Decaying RMS pattern = echo, suppressed |
+| Heartbeat | both handlers | 25s ping/15s pong | 40s grace; <30s tripped on cellular |
+| `DAILY_SESSION_LIMIT` | session-limits | 4 | Sessions/user/UTC-day; admins exempt |
+| `DAILY_AUDIO_LIMIT_SECONDS` | session-limits | 3600 | 1 hour wall-clock practice/day |
+| `MIN_ACCOUNT_AGE_MS` | session-limits | 2000 | Anti-abuse: accounts must be ≥2s old |
+| `MAX_CHUNKS_PER_SECOND` | session-limits | 100 | Real speech ~20; above = suspected abuse |
+| WS connect timeout | useWebSocket | 12s | Cellular handshake + Gemini setup can take 5-8s on slow 4G |
 
-**VoiceOrb animation rule.** Only the inner orb's `transform: scale(...)` reacts to live volume — listening `1 + micVolume * 0.35`, AI-speaking fixed `1.15`. Ping rings are CSS keyframes. **Do NOT add Framer Motion volume-reactive animations to VoiceOrb** — 14-target Motion version cost 10–12 ms/frame vs 2–3 ms with CSS.
+## UI Animation Rules — DO NOT CHANGE
+- **VoiceOrb**: only inner orb `transform:scale()` reacts to volume. No Framer Motion on orb (was 10–12ms/frame vs 2–3ms CSS).
+- **Mic bars**: read `micVolumeRef.current` in rAF loop (unthrottled), NOT `micVolume` state.
+- **AI bars**: driven by `aiAnalyserRef` freq data, bins `[2,4,7,10,13,15,18]`. Do NOT restore `@keyframes aria-wave` — fake cadence.
 
-**Mic-bars 60fps rule.** Mic visualizer reads `audio.micVolumeRef.current` in a screen-owned rAF loop, mutating DOM directly; `micVolumeRef` is unthrottled. `RENDER_THRESHOLD = 0.02` only applies to the React `setMicVolume` path for VoiceOrb. **Don't revert bars to read `audio.micVolume`** — orb = throttled state, bars = unthrottled ref.
-
-**AI-bars frequency-driven rule.** VoiceOrb wave bars during `ai-speaking` are driven by real frequency data via `aiAnalyserRef` (AnalyserNode `smoothingTimeConstant = 0.85`). 7 bars sample bins `[2,4,7,10,13,15,18]`. Triple smoothing: 0.85 → JS exp 0.82 → CSS 60 ms. **Do NOT restore `@keyframes aria-wave`** — fake fixed-cadence with no speech connection.
-
+## AI Instructions
 - Be concise. No explanations unless asked.
-- Only modify files I explicitly mention.
-- No summaries of what you did after completing a task.
+- No summaries after completing task.
 - Think before acting. Plan first, then execute.

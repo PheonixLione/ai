@@ -12,8 +12,8 @@
   --color-coral-tint: #FFF5F2;       /* Very light coral wash — selected scenario cards */
   --color-spark: #C7D67A;             /* Energy accent — streak hits, success */
   --color-coffee: #0F0D0B;            /* Primary text — near-black for max readability */
-  --color-stone: #4A4540;             /* Secondary text — darker for body-secondary */
-  --color-muted: #6B6560;             /* Tertiary text — labels, metadata, uppercase mono */
+  --color-stone: #2D2A26;             /* Secondary text — bumped darker so small text pops */
+  --color-muted: #524D47;             /* Tertiary text — bumped darker so labels/metadata pop */
   --color-line: #D4C9B8;              /* Card border — visible warm grey */
   --color-line-strong: #C8BDB0;      /* Input border — slightly heavier */
 
@@ -24,9 +24,9 @@
   /* Type stack — Bricolage Grotesque for display (variable, very characterful
      at heavy weights), Geist for body (sharp + contemporary), Instrument Serif
      reserved for the rare voice-of-Aria italic moments. */
-  --font-display: "Bricolage Grotesque", "Helvetica Neue", system-ui, sans-serif;
-  --font-sans: "Geist", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "Geist Mono", "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
   --font-serif: "Instrument Serif", Georgia, "Times New Roman", serif;
 
   /* Radii */
@@ -46,8 +46,8 @@
   --color-coral-tint: #2A1A14;     /* dark warm tint for selected cards in dark mode */
   --color-spark: #DDEC8E;           /* brighter chartreuse */
   --color-coffee: #F8F4EC;
-  --color-stone: #B5ADA3;           /* lighter — better readability on dark */
-  --color-muted: #8C857C;           /* tertiary text in dark mode */
+  --color-stone: #D5CDBF;           /* bumped brighter so small text pops on dark */
+  --color-muted: #ADA59A;           /* tertiary text — also brighter for label/metadata pop */
   --color-line: #3A3027;            /* more visible than before */
   --color-line-strong: #4A3F36;    /* heavier line for inputs in dark mode */
   --color-error: #F47A6B;
@@ -67,6 +67,16 @@
     -moz-osx-font-smoothing: grayscale;
     font-feature-settings: "ss01" on, "kern" on;
     transition: background-color 0.22s ease, color 0.22s ease;
+    /* Prevent Android Chrome / iOS Safari pull-to-refresh from killing a
+       live session when a user accidentally swipes near the top edge. */
+    overscroll-behavior-y: contain;
+  }
+
+  html, body {
+    /* Stop iOS double-tap-to-zoom from firing on rapid taps on the mic button
+       during a session. We already disable user-scalable via the viewport meta;
+       this catches the tap-zoom which the meta alone doesn't always block. */
+    touch-action: manipulation;
   }
 
   /* Default border colour follows the line token so utilities like `border` look right out of the box. */
@@ -92,22 +102,18 @@
   }
 }
 
-/* Keyframes used across the app. Motion handles most animation, but a few CSS
-   loops (orb breathing, ring pulse) are cheaper as raw CSS. */
-@keyframes aria-breathe {
-  0%, 100% { transform: scale(1); }
-  50%      { transform: scale(1.04); }
+/* VoiceOrb keyframes — values are taken verbatim from the Replit fork
+   (validated as smooth 60fps on mobile Safari). Both run on the compositor
+   thread (transform + opacity only) so they stay decoupled from any main-
+   thread work the audio + WebSocket loops are doing. */
+@keyframes aria-ping {
+  0%        { transform: scale(1);   opacity: 0.4; }
+  75%, 100% { transform: scale(1.3); opacity: 0;   }
 }
 
-@keyframes aria-ring-pulse {
-  0%   { transform: scale(0.85); opacity: 0.55; }
-  80%  { transform: scale(1.45); opacity: 0; }
-  100% { transform: scale(1.5);  opacity: 0; }
-}
-
-@keyframes aria-bar-wave {
-  0%, 100% { transform: scaleY(0.35); }
-  50%      { transform: scaleY(1); }
+@keyframes aria-wave {
+  0%, 100% { transform: scaleY(0.3); }
+  50%      { transform: scaleY(1);   }
 }
 
 @keyframes aria-fade-up {
@@ -121,9 +127,6 @@
 }
 
 @layer utilities {
-  .animate-breathe {
-    animation: aria-breathe 4s ease-in-out infinite;
-  }
   .animate-fade-up {
     animation: aria-fade-up 0.35s ease-out both;
   }
@@ -159,5 +162,11 @@
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-  .animate-breathe { animation: none; }
+  /* Loading spinners convey progress — they must keep moving even when
+     the user prefers reduced motion. The wildcard rule above froze the
+     auth-button spinner mid-cycle, making "Create Account" look hung. */
+  .animate-spin {
+    animation-duration: 1s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

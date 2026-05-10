@@ -24,12 +24,21 @@ ENV VITE_API_URL=$VITE_API_URL
 ARG VITE_GOOGLE_CLIENT_ID
 ENV VITE_GOOGLE_CLIENT_ID=$VITE_GOOGLE_CLIENT_ID
 
+# Build identifier baked into the JS bundle and also written to /version.txt at
+# the doc root. Client polls /version.txt and compares; if the server's value
+# differs from the value baked into the loaded JS, a banner prompts the user
+# to refresh. Cloud Build passes its $BUILD_ID here, which is unique per build.
+ARG VITE_BUILD_ID
+ENV VITE_BUILD_ID=$VITE_BUILD_ID
+
 # Copy source and build
 COPY tsconfig.json tsconfig.base.json ./
 COPY artifacts/english-tutor/         ./artifacts/english-tutor/
 COPY lib/                             ./lib/
 
-RUN pnpm --filter @workspace/english-tutor run build
+RUN pnpm --filter @workspace/english-tutor run build && \
+    printf '%s' "${VITE_BUILD_ID:-dev}" > /app/artifacts/english-tutor/dist/public/version.txt && \
+    node /app/artifacts/english-tutor/scripts/build-blog.mjs
 
 # ── Production image — nginx serving static files ─────────────────────────────
 FROM nginx:1.27-alpine AS runner

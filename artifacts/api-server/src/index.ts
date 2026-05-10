@@ -2,6 +2,7 @@ import http from "http";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { attachGeminiLiveRelay } from "./gemini-live";
+import { createGuestTrialRelay } from "./guest-trial-ws";
 import { initDb } from "./db";
 
 const rawPort = process.env["PORT"];
@@ -22,7 +23,23 @@ const httpServer = http.createServer(app);
 
 (async () => {
   try {
-    await attachGeminiLiveRelay(httpServer);
+    const geminiWss = await attachGeminiLiveRelay(httpServer);
+    const guestTrialWss = createGuestTrialRelay();
+
+    httpServer.on("upgrade", (request, socket, head) => {
+      const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+      if (pathname === "/api/ws/gemini-live") {
+        geminiWss.handleUpgrade(request, socket, head, (ws) => {
+          geminiWss.emit("connection", ws, request);
+        });
+      } else if (pathname === "/api/ws/guest-trial") {
+        guestTrialWss.handleUpgrade(request, socket, head, (ws) => {
+          guestTrialWss.emit("connection", ws, request);
+        });
+      } else {
+        socket.destroy();
+      }
+    });
   } catch (err) {
     logger.error({ err }, "Failed to initialise Gemini Live relay — exiting");
     process.exit(1);

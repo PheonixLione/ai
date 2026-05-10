@@ -1,0 +1,56 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'artifacts/english-tutor/Dockerfile'
+      - '--build-arg'
+      - 'VITE_API_URL=${_VITE_API_URL}'
+      - '--build-arg'
+      - 'VITE_GOOGLE_CLIENT_ID=${_VITE_GOOGLE_CLIENT_ID}'
+      - '--build-arg'
+      - 'VITE_BUILD_ID=${BUILD_ID}'
+      - '-t'
+      - 'us-central1-docker.pkg.dev/$PROJECT_ID/aria-repo/frontend:$_TAG'
+      - '.'
+  # Push to registry and capture the immutable digest for deploy.
+  - name: 'gcr.io/cloud-builders/docker'
+    entrypoint: bash
+    args:
+      - '-c'
+      - |
+        docker push us-central1-docker.pkg.dev/$PROJECT_ID/aria-repo/frontend:$_TAG \
+          | tee /workspace/push.log
+        grep -oP 'sha256:[a-f0-9]+' /workspace/push.log | tail -1 > /workspace/image-digest.txt
+        echo "Pushed digest: $(cat /workspace/image-digest.txt)"
+  # Deploy by digest — immune to tag race conditions.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: bash
+    args:
+      - '-c'
+      - |
+        DIGEST=$(cat /workspace/image-digest.txt)
+        gcloud run deploy aria-frontend \
+          --image=us-central1-docker.pkg.dev/$PROJECT_ID/aria-repo/frontend@$$DIGEST \
+          --region=us-central1 --quiet
+  # Post-deploy verification — fail the build if the live site doesn't match.
+  - name: 'gcr.io/cloud-builders/curl'
+    entrypoint: bash
+    args:
+      - '-c'
+      - |
+        sleep 5
+        LIVE=$(curl -sf https://aria-frontend-1070326192395.us-central1.run.app/version.txt)
+        if [ "$$LIVE" != "$BUILD_ID" ]; then
+          echo "DEPLOY VERIFICATION FAILED: live=$$LIVE expected=$BUILD_ID"
+          exit 1
+        fi
+        echo "Deploy verified: version.txt = $$LIVE"
+images:
+  - 'us-central1-docker.pkg.dev/$PROJECT_ID/aria-repo/frontend:$_TAG'
+options:
+  machineType: 'E2_HIGHCPU_8'
+substitutions:
+  _TAG: 'latest'
+  _VITE_API_URL: 'https://aria-api-1070326192395.us-central1.run.app'
+  _VITE_GOOGLE_CLIENT_ID: '1070326192395-qtuajrvvp84ajmc3ilaun2ffpftmnd7p.apps.googleusercontent.com'

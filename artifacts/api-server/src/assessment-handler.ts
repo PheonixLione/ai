@@ -29,9 +29,9 @@ import {
 import {
   logSession,
   saveUserMemory,
-  getUserMemories,
-  deleteUserMemory,
   saveInitialLevel,
+  saveAssessmentScores,
+  getUserMemories,
   getRecentSummaries,
   getLatestFluencyScore,
   getSessionVocabWord,
@@ -39,7 +39,6 @@ import {
   getSessionCount,
 } from "./db";
 import {
-  MEMORY_KEY_ALLOWLIST,
   TranscriptEntry,
   logSend,
   makeEventTrail,
@@ -94,34 +93,43 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
   let interruptTimeout: ReturnType<typeof setTimeout> | null = null;
   // Abuse signal: if user audio arrives but no turnComplete fires within 10s, record a failure.
   let audioWithoutTurnTimer: ReturnType<typeof setTimeout> | null = null;
+  // Safety: auto-close activity window if open for 60s with no button press.
+  const ACTIVITY_WINDOW_TIMEOUT_MS = 60_000;
+  let activityWindowTimer: ReturnType<typeof setTimeout> | null = null;
+  function resetActivityWindowTimer(): void {
+    if (activityWindowTimer) clearTimeout(activityWindowTimer);
+    activityWindowTimer = setTimeout(() => {
+      activityWindowTimer = null;
+      if (!inActivityWindow) return;
+      logger.warn({ ts: Date.now(), userId, sessionId }, "Activity window timeout — auto-closing after 60s with no button press");
+      inActivityWindow = false;
+      activitySignalSent = false;
+      if (geminiSession) {
+        geminiSession.sendRealtimeInput({ activityEnd: {} });
+      }
+      if (clientWs.readyState === NodeWS.OPEN) {
+        clientWs.send(JSON.stringify({ type: "activityState", active: false, timeout: true }));
+      }
+      trailPush("activityWindow-TIMEOUT");
+    }, ACTIVITY_WINDOW_TIMEOUT_MS);
+  }
+  function clearActivityWindowTimer(): void {
+    if (activityWindowTimer) { clearTimeout(activityWindowTimer); activityWindowTimer = null; }
+  }
+  // Barge-in cooldown: Gemini's chirp3 ASR needs ~80ms to initialize after
+  // activityStart during barge-in. Audio arriving before that triggers 1007.
+  let bargeInCooldown = false;
+  let bargeInAudioBuffer: string[] = [];
+  let bargeInCooldownTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Facts saved via save_user_memory this session — used for auto-summary on disconnect
+  // Facts captured by complete_assessment for auto-summary on disconnect.
   const sessionMemoriesSaved: Array<{ key: string; value: string }> = [];
-  // Set of keys already saved in this session — used to dedup save_user_memory.
-  // Without this the model fires save_user_memory many times in a row for facts
-  // it has already saved (especially in onboarding where the user often shares
-  // many facts in one breath). Each duplicate adds latency and confuses the model
-  // into looping. With this set, the second call for the same key returns a clear
-  // "already saved" rejection so the model stops retrying.
-  const sessionSavedKeys = new Set<string>();
-  // Per-Aria-turn save count — caps how many save_user_memory calls can succeed
-  // between two activity windows (i.e. inside a single Aria reply). Reset on
-  // each user activityStart. Onboarding is especially prone to runaway saves
-  // when the user dumps many facts in one answer; the cap forces Aria to pick
-  // her battles instead of trying to capture every stated fact at once.
-  //
-  // Assessment uses 1 (lower than coaching's 2). Production logs (2026-04-29)
-  // showed Vertex 2.5 firing 4 save_user_memory calls after Q1 — 2 actual
-  // saves + 2 silently-absorbed cap rejections — adding 150-300 ms of
-  // tool-roundtrip latency before Aria moved on to ask Q2. With the cap at 1
-  // and the system prompt now explicitly saying "save EXACTLY 1 fact per
-  // question (name after Q1, job after Q2, english_goal after Q3)", the
-  // post-Q1 cascade collapses to a single save.
-  let savesThisTurn = 0;
-  const MAX_SAVES_PER_TURN = 1;
 
   // Transcript of conversation turns (user speech only — audio-only mode)
   const sessionTranscript: TranscriptEntry[] = [];
+
+  // Rolling buffer of recent ASR transcriptions (§5.1 parity with coaching-handler)
+  const inputTranscriptionBuffer: { text: string; ts: number }[] = [];
 
   // Track session start time for minimum-duration check
   const sessionStartTime = Date.now();
@@ -140,7 +148,16 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
   let userTurnsCompleted = 0;
   const REQUIRED_USER_TURNS = 3;
 
-  // Guard: true while activityStart has been forwarded to Gemini and activityEnd has not yet been sent
+  // Phase 1 tool-call budget. With the single-tool architecture
+  // complete_assessment should fire exactly once at the end. A budget of 5
+  // tolerates a few rejected early-calls before declaring runaway behaviour
+  // and force-closing the session with a client-visible error.
+  let completeAssessmentCalls = 0;
+  const MAX_COMPLETE_ASSESSMENT_CALLS = 5;
+
+  // Guard: true while activityStart has been forwarded to Gemini and activityEnd has not yet been sent.
+  // With the "window stays open until button" design, this flag also prevents duplicate
+  // activityStart when user resumes speaking after a pause (no reset on VAD silence).
   let activitySignalSent = false;
 
   // True between a Gemini turnComplete and the next user activityStart.
@@ -174,25 +191,69 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
   // the data here and flush it when Vertex's turnComplete fires (model
   // done generating). Frontend keeps its existing 3.5s post-arrival delay
   // to cover client-side audio-queue drain.
-  let pendingAssessmentComplete: { level: number; message: string } | null = null;
-  // Defensive fallback in case turnComplete never arrives after the tool
-  // call (rare; e.g. Vertex emits the tool call in the model's final frame
-  // and ends the turn implicitly). 8s is well past a normal closing
-  // utterance (~3-5s) but short enough that the user doesn't sit on a
-  // dead screen.
+  type DimensionResult = { score: number; feedback: string };
+  type AssessmentPayload = {
+    level: number;
+    message: string;
+    scores: {
+      fluency: DimensionResult;
+      vocabulary: DimensionResult;
+      grammar: DimensionResult;
+      confidence: DimensionResult;
+    };
+    strengths: string[];
+    areasToImprove: string[];
+  };
+  let pendingAssessmentComplete: AssessmentPayload | null = null;
+  // Defensive fallback in case the post-audio-quiet timer never fires (rare;
+  // e.g. Vertex keeps emitting audio chunks past every reasonable closing
+  // length). 8s is well past a normal closing utterance (~3-5s) but short
+  // enough that the user doesn't sit on a dead screen.
   let assessmentCompleteFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Post-audio-quiet timer — fires the deferred flush 800ms after the LAST
+  // audio chunk has been forwarded to the client (or 800ms after the tool
+  // call if Aria's closing audio came BEFORE the tool call). Reset on every
+  // audio forward while pendingAssessmentComplete is set. This replaces an
+  // earlier "flush on turnComplete" approach that fired on the FIRST
+  // turnComplete after complete_assessment — which in production was a
+  // tool-only turn closing, BEFORE Aria's actual closing audio (logs
+  // 2026-04-30 user 45, sessionId c005be6: flush at 17:29:36.999, real
+  // closing audio 17:29:37.550–38.384, transition cut Aria off mid-word).
+  let postPendingAudioTimer: ReturnType<typeof setTimeout> | null = null;
+  const POST_PENDING_AUDIO_QUIET_MS = 800;
+
+  function schedulePostAudioFlush(): void {
+    if (!pendingAssessmentComplete) return;
+    if (postPendingAudioTimer) clearTimeout(postPendingAudioTimer);
+    postPendingAudioTimer = setTimeout(() => {
+      postPendingAudioTimer = null;
+      flushAssessmentComplete("post-audio-quiet");
+    }, POST_PENDING_AUDIO_QUIET_MS);
+  }
 
   function flushAssessmentComplete(reason: string): void {
     if (!pendingAssessmentComplete) return;
-    const { level, message } = pendingAssessmentComplete;
+    const payload = pendingAssessmentComplete;
     pendingAssessmentComplete = null;
     if (assessmentCompleteFallbackTimer) {
       clearTimeout(assessmentCompleteFallbackTimer);
       assessmentCompleteFallbackTimer = null;
     }
+    if (postPendingAudioTimer) {
+      clearTimeout(postPendingAudioTimer);
+      postPendingAudioTimer = null;
+    }
     if (clientWs.readyState === NodeWS.OPEN) {
-      clientWs.send(JSON.stringify({ type: "assessment_complete", level, message }));
-      logger.info({ userId, sessionId, level, reason }, "Sent assessment_complete to client (deferred)");
+      clientWs.send(JSON.stringify({
+        type: "assessment_complete",
+        level: payload.level,
+        message: payload.message,
+        scores: payload.scores,
+        strengths: payload.strengths,
+        areas_to_improve: payload.areasToImprove,
+      }));
+      logger.info({ userId, sessionId, level: payload.level, reason }, "Sent assessment_complete to client (deferred)");
       trailPush("assessment_complete-flushed", { reason });
     }
   }
@@ -252,11 +313,40 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
     }
   }
 
+  function flushBargeInBuffer(): void {
+    if (bargeInCooldownTimer) { clearTimeout(bargeInCooldownTimer); bargeInCooldownTimer = null; }
+    bargeInCooldown = false;
+    for (const chunk of bargeInAudioBuffer) {
+      if (geminiSession) {
+        geminiSession.sendRealtimeInput({ audio: { mimeType: "audio/pcm;rate=16000", data: chunk } });
+      }
+    }
+    bargeInAudioBuffer = [];
+  }
+
+  const SERVER_SILENCE_RMS_THRESHOLD = 0.005;
+
+  function pcmRms(buf: Buffer): number {
+    const samples = buf.length >> 1;
+    if (samples === 0) return 0;
+    let sum = 0;
+    for (let i = 0; i < buf.length; i += 2) {
+      const s = buf.readInt16LE(i) / 32768;
+      sum += s * s;
+    }
+    return Math.sqrt(sum / samples);
+  }
+
   async function forwardAudioChunk(raw: Buffer): Promise<void> {
     if (!geminiSession) return;
     if (turnInterrupted) return;
     if (!inActivityWindow) return;
     if (aiSpeaking) return;
+
+    if (bargeInCooldown) {
+      bargeInAudioBuffer.push(raw.toString("base64"));
+      return;
+    }
 
     // Per-session chunk-rate limit. Real speech is ~20 chunks/sec; >100/sec
     // means a script is feeding us synthetic audio.
@@ -267,6 +357,8 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
       }
       return;
     }
+
+    if (pcmRms(raw) < SERVER_SILENCE_RMS_THRESHOLD) return;
 
     inputAudioBytes += raw.length;
     const base64Audio = raw.toString("base64");
@@ -295,6 +387,11 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
         model: "gemini-live-2.5-flash-native-audio",
         config: {
           responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: "Aoede" },
+            },
+          },
           // 0.5 — tighter system-prompt adherence. 0.6 was producing canned openers
           // ("good to have you back", "ready to practice today") and uneven pacing.
           // 0.5 plus the explicit OPENER VARIETY block in SESSION_OPENING_RULES
@@ -306,73 +403,88 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
           realtimeInputConfig: {
             automaticActivityDetection: { disabled: true },
           },
+          inputAudioTranscription: {},
+          // Phase 1 (2026-05-05): single-tool architecture. save_user_memory,
+          // list_user_memories, delete_user_memory removed because they were
+          // the trigger for Vertex 2.5 retry-storm cascades during assessment
+          // (Q2 looping, Q2+Q3 merged, frozen sessions). User facts now flow
+          // through complete_assessment's expanded schema — one tool call at
+          // the very end, no mid-flow tool cascades.
           tools: [
             {
               functionDeclarations: [
                 {
                   name: "complete_assessment",
                   description:
-                    "Call this after the user has answered all 3 assessment questions to report the assessed fluency level and a short encouraging message.",
+                    "Call this AFTER the user has answered all 3 assessment questions. Report dimensional scores, per-dimension feedback, an overall message, and the three facts you learned about the user.",
                   parameters: {
                     type: Type.OBJECT,
                     properties: {
-                      level: {
+                      fluency_score: {
                         type: Type.NUMBER,
-                        description: "Integer fluency score from 1 (beginner) to 10 (near-native).",
+                        description: "Integer fluency score from 1 (speech barely flows) to 10 (effortless native flow).",
+                      },
+                      vocabulary_score: {
+                        type: Type.NUMBER,
+                        description: "Integer vocabulary score from 1 (basic survival words only) to 10 (rich varied vocabulary).",
+                      },
+                      grammar_score: {
+                        type: Type.NUMBER,
+                        description: "Integer grammar score from 1 (no sentence structure) to 10 (consistently correct complex structures).",
+                      },
+                      confidence_score: {
+                        type: Type.NUMBER,
+                        description: "Integer confidence score from 1 (barely willing to speak) to 10 (fully at ease, speaks freely).",
+                      },
+                      fluency_feedback: {
+                        type: Type.STRING,
+                        description: "2-3 sentences about their fluency, quoting specific examples from what they said.",
+                      },
+                      vocabulary_feedback: {
+                        type: Type.STRING,
+                        description: "2-3 sentences about their vocabulary, quoting a word they used well and suggesting an upgrade for a basic word.",
+                      },
+                      grammar_feedback: {
+                        type: Type.STRING,
+                        description: "2-3 sentences about their grammar, quoting one specific error with the correction.",
+                      },
+                      confidence_feedback: {
+                        type: Type.STRING,
+                        description: "2-3 sentences about their confidence, describing a specific moment of hesitation or boldness.",
+                      },
+                      strengths: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                        description: "2-3 short bullet points summarizing what the user does well in English.",
+                      },
+                      areas_to_improve: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                        description: "2-3 short bullet points identifying specific weaknesses to work on. Honest but kind.",
                       },
                       message: {
                         type: Type.STRING,
-                        description: "A short, warm, encouraging sentence to show the user on their result screen.",
+                        description: "A short, warm, encouraging overall sentence to show on the result screen.",
+                      },
+                      user_name: {
+                        type: Type.STRING,
+                        description: "The user's name as shared in Q1. Use 'unknown' if not clearly stated.",
+                      },
+                      user_job: {
+                        type: Type.STRING,
+                        description: "What the user does every day or their job, from Q2. Use 'unknown' if not clearly shared.",
+                      },
+                      user_english_goal: {
+                        type: Type.STRING,
+                        description: "The user's goal for learning English, from Q3. Use 'unknown' if not clearly shared.",
                       },
                     },
-                    required: ["level", "message"],
-                  },
-                },
-                {
-                  name: "save_user_memory",
-                  description:
-                    "Save a personal fact about the user to remember across future sessions. " +
-                    "Call this whenever you learn the user's name, hobby, job, native language, English goal, or any important detail.",
-                  parameters: {
-                    type: Type.OBJECT,
-                    properties: {
-                      key: {
-                        type: Type.STRING,
-                        description: "Short label for the fact, e.g. 'name', 'hobby', 'job', 'native_language', 'english_goal'.",
-                      },
-                      value: {
-                        type: Type.STRING,
-                        description: "The actual fact to remember, e.g. 'Raj', 'cricket', 'software engineer'.",
-                      },
-                    },
-                    required: ["key", "value"],
-                  },
-                },
-                {
-                  name: "list_user_memories",
-                  description:
-                    "Retrieve all personal facts currently saved about the user. " +
-                    "Call this before telling the user what you remember about them.",
-                  parameters: {
-                    type: Type.OBJECT,
-                    properties: {},
-                    required: [],
-                  },
-                },
-                {
-                  name: "delete_user_memory",
-                  description:
-                    "Delete a previously saved personal fact about the user. " +
-                    "Use this when the user explicitly asks you to forget something.",
-                  parameters: {
-                    type: Type.OBJECT,
-                    properties: {
-                      key: {
-                        type: Type.STRING,
-                        description: "The key of the memory to delete, e.g. 'hobby', 'city'.",
-                      },
-                    },
-                    required: ["key"],
+                    required: [
+                      "fluency_score", "vocabulary_score", "grammar_score", "confidence_score",
+                      "fluency_feedback", "vocabulary_feedback", "grammar_feedback", "confidence_feedback",
+                      "strengths", "areas_to_improve",
+                      "message", "user_name", "user_job", "user_english_goal",
+                    ],
                   },
                 },
               ],
@@ -425,26 +537,19 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
                   audioBuffer = [];
                 }
 
-                // Greeting trigger — louder noise via realtimeInput
-                // (does NOT pollute conversation history)
-                activitySignalSent = true;
-                geminiSession!.sendRealtimeInput({ activityStart: {} });
-
-                const triggerBuf = Buffer.alloc(6400, 0); // 3200 samples = 200ms at 16kHz
-                for (let i = 0; i < 3200; i++) {
-                  triggerBuf.writeInt16LE(
-                    Math.floor((Math.random() - 0.5) * 10000), // ±5000 amplitude (-16 dBFS)
-                    i * 2
-                  );
-                }
-                geminiSession!.sendRealtimeInput({
-                  audio: { mimeType: "audio/pcm;rate=16000", data: triggerBuf.toString("base64") },
+                // Greeting trigger — sendClientContent forces an explicit user turn
+                // and turnComplete, which makes the model generate audio.
+                // sendRealtimeInput({text}) and noise audio both produced
+                // zero-byte audio responses on Vertex 2.5 native-audio.
+                // Per SDK docs: "Managing turns when not using audio input and
+                // voice activity detection" is sendClientContent's intended use.
+                // Safe at session start (no in-flight chirp3 stream to crash).
+                geminiSession!.sendClientContent({
+                  turns: [{ role: "user", parts: [{ text: "Hi." }] }],
+                  turnComplete: true,
                 });
 
-                activitySignalSent = false;
-                geminiSession!.sendRealtimeInput({ activityEnd: {} });
-
-                logger.info({ userId, sessionId }, "Greeting trigger sent via loud realtimeInput (no history pollution)");
+                logger.info({ userId, sessionId }, "Greeting trigger sent via sendClientContent");
                 // sessionId goes to the browser so the fluency POST at session-end
                 // can attach signals to the exact session_summary row, instead of
                 // guessing via "most recent" and racing the AI summary generation.
@@ -479,6 +584,12 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
                               outputAudioBytes += base64ByteLength(audioData);
                               clientWs.send(JSON.stringify({ type: "audio", mimeType, data: audioData }));
                               audioSentThisTurn = true;
+                              // Reset the post-audio-quiet flush timer if a
+                              // deferred assessment_complete is waiting —
+                              // we only want to flush AFTER 800ms of audio
+                              // silence on the wire, so the client doesn't
+                              // get the transition signal mid-closing.
+                              if (pendingAssessmentComplete) schedulePostAudioFlush();
                             }
                           }
                         }
@@ -541,19 +652,25 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
                   if (userId != null) {
                     userRecentConnects.delete(userId);
                   }
-                  if (clientWs.readyState === NodeWS.OPEN) {
+                  if (clientWs.readyState === NodeWS.OPEN && beforeAiSpeaking && !pendingAssessmentComplete) {
                     clientWs.send(JSON.stringify({ type: "turnComplete" }));
                   }
-                  // If a complete_assessment tool call captured a result this
-                  // turn, Aria has now finished speaking her closing — flush
-                  // the deferred client notification.
-                  flushAssessmentComplete("turnComplete");
+                  // NOTE: deferred assessment_complete is NOT flushed here.
+                  // Vertex emits multiple turnCompletes after complete_assessment
+                  // (one tool-only turn closing, then a separate audio turn for
+                  // Aria's actual closing utterance — and the audio turn arrives
+                  // AFTER this first turnComplete). Flushing here cut Aria off
+                  // mid-closing in production. The flush is now driven by the
+                  // post-audio-quiet timer (set on tool capture, reset on every
+                  // audio forward, fires 800ms after the last chunk).
                 }
 
                 // Forward input transcription to the client and collect for V2 summary
                 const inputTranscription = serverContent.inputTranscription;
                 if (inputTranscription?.text) {
                   sessionTranscript.push({ role: "user", text: inputTranscription.text, timestamp: Date.now() });
+                  inputTranscriptionBuffer.push({ text: inputTranscription.text, ts: Date.now() });
+                  if (inputTranscriptionBuffer.length > 5) inputTranscriptionBuffer.shift();
                   if (clientWs.readyState === NodeWS.OPEN) {
                     clientWs.send(JSON.stringify({ type: "transcript", text: inputTranscription.text }));
                   }
@@ -593,142 +710,116 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
 
                     logger.info({ name, args }, "Tool call received from Gemini");
 
-                    // ───── Tool-handler latency policy ─────────────────────────────
-                    // Write-only tools fire-and-forget the DB call. Awaiting the DB
-                    // would block sendToolResponse, which blocks Gemini's reply audio.
-                    // list_user_memories MUST stay awaited (Gemini needs the data).
-
-                    if (name === "save_user_memory" && args && userId) {
-                      const normalizedKey = (args.key ?? "").toLowerCase().trim();
-                      if (!MEMORY_KEY_ALLOWLIST.has(normalizedKey)) {
-                        logger.info({ key: normalizedKey }, "save_user_memory: key not in allowlist — skipping");
-                        functionResponses.push({
-                          id: callId,
-                          name,
-                          response: {
-                            output: "rejected",
-                            reason: `Key '${normalizedKey}' is not allowed. Do not call save_user_memory with this key again. Continue the conversation without saving this fact.`,
-                          },
-                        });
-                      } else if (sessionSavedKeys.has(normalizedKey)) {
-                        // Dedup: this key is already saved. Crucially, we return
-                        // output:"success" instead of an error-shaped response.
-                        // Vertex 2.5 native-audio observed retrying save_user_memory
-                        // 20+ times in a row when given "already_saved" — the model
-                        // doesn't reliably read the natural-language `reason` and
-                        // sees the non-success output as a transient error to retry.
-                        // Returning success-with-no-op silently absorbs the duplicate
-                        // and the model moves on to its next conversational step.
-                        logger.info({ key: normalizedKey }, "save_user_memory: duplicate (silently absorbed)");
-                        functionResponses.push({
-                          id: callId,
-                          name,
-                          response: { output: "success", note: "already_saved" },
-                        });
-                      } else if (savesThisTurn >= MAX_SAVES_PER_TURN) {
-                        // Per-turn cap reached. Mirror the dedup branch's
-                        // exact response shape (`note: "already_saved"`) —
-                        // empirically Vertex 2.5 native-audio retries 25+
-                        // times on `note: "rate_limited"` (logs 2026-04-30
-                        // user 42 session: 25 retries in 9s after the user
-                        // front-loaded both name + job in Q1) but accepts
-                        // `note: "already_saved"` as terminal on the first
-                        // response. The fact isn't persisted this turn —
-                        // that's by design (cap=1 forces question-by-
-                        // question flow per §11.4) — and Layer 3's
-                        // userTurnsCompleted gate still forces 3 real user
-                        // turns even if Vertex thinks the fact is saved.
-                        logger.info({ key: normalizedKey, savesThisTurn }, "save_user_memory: per-turn cap reached (silently absorbed)");
-                        functionResponses.push({
-                          id: callId,
-                          name,
-                          response: { output: "success", note: "already_saved" },
-                        });
-                      } else {
-                        const key = args.key ?? "";
-                        const value = args.value ?? "";
-                        sessionSavedKeys.add(normalizedKey);
-                        savesThisTurn++;
-                        // Optimistic local state — referenced by the session-close summary.
-                        // If the DB write fails the local copy is still useful for the
-                        // mechanical fallback summary; the failure is logged.
-                        sessionMemoriesSaved.push({ key, value });
-                        void saveUserMemory(userId, key, value).catch((err) => {
-                          logger.error({ err, userId, key }, "Failed to save user memory");
-                        });
-                        functionResponses.push({ id: callId, name, response: { output: "success" } });
-                      }
-                    }
-
-                    if (name === "delete_user_memory" && args && userId) {
-                      void deleteUserMemory(userId, args.key ?? "").catch((err) => {
-                        logger.error({ err, userId, key: args.key }, "Failed to delete user memory");
-                      });
-                      functionResponses.push({ id: callId, name, response: { output: "success" } });
-                    }
-
-                    if (name === "list_user_memories" && userId) {
-                      // READ — must await; Gemini needs the data in the function response.
-                      try {
-                        const memories = await getUserMemories(userId);
-                        functionResponses.push({ id: callId, name, response: { output: JSON.stringify(memories) } });
-                      } catch (err) {
-                        logger.error({ err }, "Failed to list user memories");
-                        functionResponses.push({ id: callId, name, response: { output: "error", message: String(err) } });
-                      }
-                    }
+                    // Phase 1 (2026-05-05): single-tool architecture. Only
+                    // complete_assessment is declared, so save_user_memory /
+                    // list_user_memories / delete_user_memory branches are
+                    // gone. User facts now arrive as parameters on the single
+                    // complete_assessment call at the end of the assessment.
 
                     if (name === "complete_assessment" && args && userId) {
-                      // Server-side gate: model must have heard 3 real user
-                      // responses before it can wrap up the assessment.
-                      // Without this Vertex 2.5 native-audio fires
-                      // complete_assessment after Q1 when the user's first
-                      // answer happens to mention many facts — it dumps all
-                      // the saves then jumps to wrap-up instead of asking
-                      // Q2/Q3. See gcloud trace 2026-04-29 around 07:40:44.
-                      if (userTurnsCompleted < REQUIRED_USER_TURNS) {
-                        const nextQuestionNumber = userTurnsCompleted + 1;
-                        logger.warn(
-                          { userId, sessionId, userTurnsCompleted, nextQuestionNumber },
-                          "complete_assessment rejected — not enough user turns yet"
+                      completeAssessmentCalls++;
+                      if (completeAssessmentCalls > MAX_COMPLETE_ASSESSMENT_CALLS) {
+                        // Tool-call budget exhausted — assume runaway loop
+                        // (Vertex retry storm or model gone off the rails).
+                        // Force-close the session with a client-visible error
+                        // rather than letting it freeze indefinitely.
+                        logger.error(
+                          { userId, sessionId, completeAssessmentCalls, MAX_COMPLETE_ASSESSMENT_CALLS },
+                          "complete_assessment budget exceeded — force-closing assessment session"
                         );
-                        // Short-but-constrained rejection. The previous
-                        // verbose version (~250 chars) forced Vertex to
-                        // reparse + replan and added 50-150 ms per offending
-                        // turn. A FULLY-terse version ("Ask question N
-                        // next.") was tried 2026-04-29 and went too far —
-                        // Vertex sometimes interpreted it as "ask remaining
-                        // questions" and rattled off Q2+Q3 back-to-back, or
-                        // emitted a self-rephrase turn after the reply.
-                        // The two added constraints ("ONLY question N",
-                        // "STOP and wait") are the minimum that prevents
-                        // both failure modes while staying short enough that
-                        // replan latency is still much better than verbose.
+                        if (clientWs.readyState === NodeWS.OPEN) {
+                          clientWs.send(JSON.stringify({
+                            type: "error",
+                            message: "Assessment failed. Please refresh and try again.",
+                          }));
+                        }
+                        functionResponses.push({ id: callId, name, response: { output: "ok" } });
+                        // Continue building functionResponses for any other
+                        // calls in this batch; cleanup happens after the loop.
+                      } else if (userTurnsCompleted < REQUIRED_USER_TURNS) {
+                        // Early call — neutral acknowledgment that does NOT
+                        // instruct the model to do anything new. Past versions
+                        // returned `output:"rejected"` with "Ask question N
+                        // next" which triggered Vertex 2.5 to re-plan and
+                        // either (a) loop the same question, or (b) ask
+                        // remaining questions back-to-back. With the single-
+                        // tool architecture the model rarely calls this early
+                        // anyway; this is just a brick wall response that
+                        // doesn't redirect attention.
+                        logger.warn(
+                          { userId, sessionId, userTurnsCompleted, completeAssessmentCalls },
+                          "complete_assessment called early — neutral ok, no instruction"
+                        );
                         functionResponses.push({
                           id: callId,
                           name,
-                          response: {
-                            output: "rejected",
-                            reason: `Assessment incomplete. Ask ONLY question ${nextQuestionNumber} next, then STOP and wait for the user to answer.`,
-                          },
+                          response: { output: "ok" },
                         });
                       } else {
-                        const level = Math.max(1, Math.min(10, Math.round(Number(args.level ?? 5))));
+                        const clamp = (v: unknown) => Math.max(1, Math.min(10, Math.round(Number(v ?? 5))));
+                        const fluencyScore = clamp(args.fluency_score);
+                        const vocabularyScore = clamp(args.vocabulary_score);
+                        const grammarScore = clamp(args.grammar_score);
+                        const confidenceScore = clamp(args.confidence_score);
+                        const level = Math.round((fluencyScore + vocabularyScore + grammarScore + confidenceScore) / 4);
                         const message = args.message ?? "Great job! You're on your way!";
-                        // Cooldown stamp + DB write fire now (don't depend on audio
-                        // finishing). Browser notification is DEFERRED — see the
-                        // `pendingAssessmentComplete` declaration for rationale.
+                        const factsToSave: Array<{ key: string; value: string }> = [];
+                        const userName = (args.user_name ?? "").trim();
+                        const userJob = (args.user_job ?? "").trim();
+                        const userGoal = (args.user_english_goal ?? "").trim();
+                        if (userName && userName.toLowerCase() !== "unknown") {
+                          factsToSave.push({ key: "name", value: userName });
+                        }
+                        if (userJob && userJob.toLowerCase() !== "unknown") {
+                          factsToSave.push({ key: "job", value: userJob });
+                        }
+                        if (userGoal && userGoal.toLowerCase() !== "unknown") {
+                          factsToSave.push({ key: "english_goal", value: userGoal });
+                        }
+                        for (const f of factsToSave) {
+                          sessionMemoriesSaved.push(f);
+                          void saveUserMemory(userId, f.key, f.value).catch((err) => {
+                            logger.error({ err, userId, key: f.key }, "Failed to save assessment fact");
+                          });
+                        }
                         userLastSessionEndedAt.set(userId, Date.now());
-                        pendingAssessmentComplete = { level, message };
+                        pendingAssessmentComplete = {
+                          level,
+                          message,
+                          scores: {
+                            fluency: { score: fluencyScore, feedback: (args.fluency_feedback as string) ?? "" },
+                            vocabulary: { score: vocabularyScore, feedback: (args.vocabulary_feedback as string) ?? "" },
+                            grammar: { score: grammarScore, feedback: (args.grammar_feedback as string) ?? "" },
+                            confidence: { score: confidenceScore, feedback: (args.confidence_feedback as string) ?? "" },
+                          },
+                          strengths: Array.isArray(args.strengths) ? (args.strengths as string[]) : [],
+                          areasToImprove: Array.isArray(args.areas_to_improve) ? (args.areas_to_improve as string[]) : [],
+                        };
+                        schedulePostAudioFlush();
                         assessmentCompleteFallbackTimer = setTimeout(() => {
-                          logger.warn({ userId, sessionId }, "assessment_complete fallback timer fired — turnComplete never arrived after tool call");
+                          logger.warn({ userId, sessionId }, "assessment_complete fallback timer fired — post-audio-quiet never settled within 8s");
                           flushAssessmentComplete("fallback-timeout");
                         }, 8000);
                         void saveInitialLevel(userId, level).catch((err) => {
                           logger.error({ err, userId, level }, "Failed to save initial level from assessment");
                         });
+                        void saveAssessmentScores(userId, {
+                          fluency: fluencyScore,
+                          vocabulary: vocabularyScore,
+                          grammar: grammarScore,
+                          confidence: confidenceScore,
+                        }).catch((err) => {
+                          logger.error({ err, userId }, "Failed to save assessment dimensional scores");
+                        });
                         functionResponses.push({ id: callId, name, response: { output: "success" } });
                       }
+                    } else {
+                      // Defensive: any tool name we did not declare. Should
+                      // not happen with single-tool architecture, but if
+                      // Vertex hallucinates an undeclared tool name, return
+                      // a benign ok so it doesn't wait/retry.
+                      logger.warn({ name }, "Unexpected tool call (not declared) — returning ok");
+                      functionResponses.push({ id: callId, name, response: { output: "ok" } });
                     }
                   }
 
@@ -778,6 +869,7 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
             sessionReady = false;
             activitySignalSent = false;
             inActivityWindow = false;
+            clearActivityWindowTimer();
             if (userId) userLastSessionEndedAt.set(userId, Date.now());
             if (heartbeatInterval) {
               clearInterval(heartbeatInterval);
@@ -798,6 +890,10 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
             if (assessmentCompleteFallbackTimer) {
               clearTimeout(assessmentCompleteFallbackTimer);
               assessmentCompleteFallbackTimer = null;
+            }
+            if (postPendingAudioTimer) {
+              clearTimeout(postPendingAudioTimer);
+              postPendingAudioTimer = null;
             }
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "error", message: `Gemini session closed (${e.code}): ${e.reason}` }));
@@ -928,6 +1024,11 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
           if (geminiSession) {
             logSend("bargeIn-activityStart", { activityStart: {} });
             geminiSession.sendRealtimeInput({ activityStart: {} });
+            resetActivityWindowTimer();
+            bargeInCooldown = true;
+            bargeInAudioBuffer = [];
+            if (bargeInCooldownTimer) clearTimeout(bargeInCooldownTimer);
+            bargeInCooldownTimer = setTimeout(() => flushBargeInBuffer(), 80);
             if (clientWs.readyState === NodeWS.OPEN) {
               clientWs.send(JSON.stringify({ type: "activityState", active: true }));
             }
@@ -935,8 +1036,8 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
         }
       } else if (msg.type === "bargeInEnd") {
         trailPush("bargeInEnd");
+        clearActivityWindowTimer();
         const hadActivityStart = activitySignalSent;
-        if (hadActivityStart) userTurnsCompleted++;
         inActivityWindow = false;
         activitySignalSent = false;
         // User done with barge-in — any model audio that follows is the legitimate response.
@@ -947,6 +1048,7 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
         // Same rationale as activityEnd — fresh boundary on the user side.
         toolCallInTurn = false;
         audioSentThisTurn = false;
+        if (bargeInCooldown) flushBargeInBuffer();
         logger.info({ ts: Date.now(), event: "bargeInEnd", hadActivityStart }, "state: bargeInEnd — closing activity window");
         if (hadActivityStart && geminiSession) {
           logSend("bargeIn-activityEnd", { activityEnd: {} });
@@ -978,14 +1080,9 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
             postTurnAudioBlocked = false;
           }
           if (!toolCallInTurn) {
-            // Reset per-turn save cap for the upcoming Aria reply. Skipped
-            // when toolCallInTurn=true — that means we're inside a cascade
-            // gap, not a fresh user turn, and resetting would let a runaway
-            // save loop overflow MAX_SAVES_PER_TURN.
-            savesThisTurn = 0;
-            // audioSentThisTurn gated on the same !toolCallInTurn condition
-            // so a noise event during a cascade doesn't reset it (parallel
-            // to the §11.7 fix for savesThisTurn).
+            // Reset audio-sent tracker for the upcoming Aria reply. Gated on
+            // !toolCallInTurn so a noise event during the (rare) tool cascade
+            // doesn't reset it.
             audioSentThisTurn = false;
           }
           // toolCallInTurn is intentionally NOT cleared here. While a
@@ -1001,6 +1098,7 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
           logger.info({ ts: Date.now(), event: "activityStart", before: { inActivityWindow: beforeInActivity, activitySignalSent: false }, after: { inActivityWindow: true, activitySignalSent: true } }, "state: activityStart");
           logSend("activity-start", { activityStart: {} });
           geminiSession.sendRealtimeInput({ activityStart: {} });
+          resetActivityWindowTimer();
           if (clientWs.readyState === NodeWS.OPEN) {
             clientWs.send(JSON.stringify({ type: "activityState", active: true }));
           }
@@ -1012,52 +1110,20 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
         }
       } else if (msg.type === "activityEnd") {
         if (!sessionReady) return;
-        const beforeInActivity = inActivityWindow;
-        const hadActivityStart = activitySignalSent;
-        // Always clear stale state so we don't get stuck with inActivityWindow=true
-        inActivityWindow = false;
-        activitySignalSent = false;
-        if (!hadActivityStart) {
-          logger.warn({ ts: Date.now(), inActivityWindow: beforeInActivity }, "activityEnd skipped — no matching activityStart was sent to Gemini");
-          trailPush("activityEnd-SKIPPED-no-start");
-          if (clientWs.readyState === NodeWS.OPEN) {
-            clientWs.send(JSON.stringify({ type: "activityState", active: false }));
-          }
-          return;
-        }
-        // Bug fix 2026-04-30 (§11.7): userTurnsCompleted was incremented and
-        // toolCallInTurn was cleared unconditionally on every hadActivityStart
-        // event. A noise-induced activityStart/End cycle during a tool-call
-        // cascade therefore (a) bumped userTurnsCompleted with a phantom turn,
-        // undermining the complete_assessment gate, and (b) tore down §11.2
-        // cross-frame split protection so the next turnComplete dropped
-        // legitimate post-tool-response audio. Now both mutations only fire
-        // when we're NOT mid-cascade — the user can't have ended a real turn
-        // while toolCallInTurn=true (they ended their previous turn before
-        // the cascade started, so this activityEnd is mic-noise).
-        if (!toolCallInTurn) {
-          userTurnsCompleted++;
-          audioSentThisTurn = false;
-        } else {
-          logger.info({ ts: Date.now(), userTurnsCompleted }, "activityEnd during tool cascade — suppressing turn-count + protection mutations");
-          trailPush("activityEnd-suppressed-tool-cascade");
-        }
-        // postTurnAudioBlocked is safe to clear on any activityEnd — even a
-        // noise event implies the rephrase window is closed (no audio is
-        // currently flowing during the cascade gap that could be dropped).
+        // VAD silence detected. Audio window stays open — only the button closes it.
+        // inActivityWindow and activitySignalSent remain true so audio keeps flowing.
         if (postTurnAudioBlocked) {
           postTurnAudioBlocked = false;
         }
-        logger.info({ ts: Date.now(), event: "activityEnd", before: { inActivityWindow: beforeInActivity, activitySignalSent: true }, after: { inActivityWindow: false, activitySignalSent: false } }, "state: activityEnd");
-        trailPush("activityEnd");
-        if (geminiSession) {
-          logSend("activity-end", { activityEnd: {} });
-          geminiSession.sendRealtimeInput({ activityEnd: {} });
-          if (clientWs.readyState === NodeWS.OPEN) {
-            clientWs.send(JSON.stringify({ type: "activityState", active: false }));
-          }
+        if (!activitySignalSent) {
+          logger.warn({ ts: Date.now(), inActivityWindow }, "activityEnd skipped — no matching activityStart was sent to Gemini");
+          trailPush("activityEnd-SKIPPED-no-start");
+          return;
         }
+        logger.info({ ts: Date.now(), event: "activityEnd", inActivityWindow, activitySignalSent }, "VAD silence — audio window stays open until button press");
+        trailPush("activityEnd-silence-window-open");
       } else if (msg.type === "end_of_turn") {
+        clearActivityWindowTimer();
         const beforeInActivity = inActivityWindow;
         const beforeSignalSent = activitySignalSent;
         inActivityWindow = false;
@@ -1069,6 +1135,22 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
           logSend("activity-end (end_of_turn)", { activityEnd: {} });
           geminiSession.sendRealtimeInput({ activityEnd: {} });
         }
+      } else if (msg.type === "user_done_speaking") {
+        userTurnsCompleted++;
+        trailPush("user_done_speaking");
+        clearActivityWindowTimer();
+        const hadActivityStart = activitySignalSent;
+        inActivityWindow = false;
+        activitySignalSent = false;
+        if (geminiSession) {
+          if (!hadActivityStart) {
+            logSend("user-done-speaking → synthetic activityStart (no VAD trigger)", { activityStart: {} });
+            geminiSession.sendRealtimeInput({ activityStart: {} });
+          }
+          logSend("user-done-speaking → activityEnd", { activityEnd: {} });
+          geminiSession.sendRealtimeInput({ activityEnd: {} });
+        }
+        logger.info({ ts: Date.now(), userTurnsCompleted, hadActivityStart }, "user_done_speaking → turn counted + Gemini window closed");
       } else if (msg.type === "text") {
         clearInterrupted("new text turn");
         trailPush("text-turn");
@@ -1114,6 +1196,11 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
       clearTimeout(assessmentCompleteFallbackTimer);
       assessmentCompleteFallbackTimer = null;
     }
+    if (postPendingAudioTimer) {
+      clearTimeout(postPendingAudioTimer);
+      postPendingAudioTimer = null;
+    }
+    clearActivityWindowTimer();
     const sessionToClose = geminiSession;
     geminiSession = null;
     sessionReady = false;
@@ -1184,6 +1271,11 @@ export function attachAssessmentSession(args: AttachAssessmentArgs): void {
       clearTimeout(assessmentCompleteFallbackTimer);
       assessmentCompleteFallbackTimer = null;
     }
+    if (postPendingAudioTimer) {
+      clearTimeout(postPendingAudioTimer);
+      postPendingAudioTimer = null;
+    }
+    clearActivityWindowTimer();
     const sessionToClose = geminiSession;
     geminiSession = null;
     sessionReady = false;

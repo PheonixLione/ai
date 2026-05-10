@@ -55,6 +55,13 @@ attached_assets/
 # Temp artifacts
 *.tmp.js
 graphify-out/
+.graphify_ast.json
+.graphify_extract.json
+.graphify_incremental.json
+.graphify_python
+.graphify_semantic.json
+.graphify_semantic_new.json
+.graphify_uncached.txt
 CLAUDE.original.md
 img.jpeg
 
